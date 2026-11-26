@@ -1,0 +1,143 @@
+# Agent2API iOS
+
+把 [Agent2API](https://github.com/aimod-cc/Agent2API) 网关**跑在 iPhone / iPad 本机**上的移植层。
+
+桌面端的形态是「Tauri 壳 + 网关库 + 插件**子进程**」：网关 `spawn` 插件的可执行文件，
+用 stdin/stdout 管道跑帧协议。iOS 上这条路整条断掉 —— `posix_spawn` / `exec` 只认
+App 签名内的二进制，从 bundle 里 `chmod +x` 再 exec 会被 AMFI 直接杀掉。
+
+所以这里做两件事：
+
+1. **插件以库的形式链进来**，管道换成 `tokio::io::duplex` 的内存管道；
+2. 整个宿主（网关 + 插件）编成一个**静态库**，由 Swift 在 App 启动时拉起，
+   监听 `127.0.0.1`，界面还是原来那个 Capacitor 手机端。
+
+---
+
+## 它长什么样
+
+```
+┌─────────────────────────── iOS App（同一个进程）───────────────────────────┐
+│                                                                           │
+│  WKWebView (Capacitor)          Swift                Rust 静态库           │
+│  ┌──────────────────┐      ┌──────────────┐      ┌────────────────────┐   │
+│  │ mobile/ 那套界面 │─HTTP→│ GatewayBridge│─────→│ agent2api_server   │   │
+│  │ 界面在包里       │  ↑   │ 起/停网关    │ C ABI│  ├─ axum 127.0.0.1  │   │
+│  └──────────────────┘  │   └──────────────┘      │  └─ plugin_host    │   │
+│         ↑              │                         │       ↓ duplex     │   │
+│         └──────────────┴─────────────────────────│  agent2api_providers│  │
+│            http://127.0.0.1:34653               │  （34 家提供商）    │   │
+│                                                 └────────────────────┘   │
+└───────────────────────────────────────────────────────────────────────────┘
+```
+
+界面**不经过**网关托管（与 headless / Docker 形态不同）：它打在 App 包里，
+跨源请求 `127.0.0.1`。网关的面板路由本来就对每个响应下发 `Access-Control-Allow-Origin: *`
+（见 `server/http.rs: attach_cors`），所以这条链路不需要额外的 CORS 配置。
+
+---
+
+## 目录
+
+| 路径 | 作用 |
+| --- | --- |
+| `src/lib.rs` | C ABI（`agent2api_ios_start` / `_stop` / `_running` / `_last_error`）+ 进程内启动器 |
+| `src/bin/smoke.rs` | 本机（macOS）冒烟：走**同一条**启动路径，验证网关起来、插件在进程内装载 |
+| `patches/` | 对两个上游仓库的补丁（见下） |
+| `scripts/sync-upstream.sh` | 按钉死的提交取上游 + 打补丁 |
+| `app/` | Swift 侧：`GatewayBridge` / `GatewayViewController` / C 头文件 |
+| `.github/workflows/build-ios.yml` | 交叉编译 `aarch64-apple-ios` 静态库 |
+
+---
+
+## 为什么要补丁
+
+本仓库**不 fork** 上游，而是「钉提交 + 打补丁」。补丁做的是把「子进程」抽象成
+「可插拔的传输」，桌面端行为零改动：
+
+**`patches/pack.patch`（插件包）**
+- `provider-sdk` 新增 `Transport::Duplex` 与 `serve_transport()`；帧层本来就泛型，零改动
+- 全局宿主句柄从 `OnceLock` 换成 `RwLock`：同一进程里网关会重启插件
+- 进程内形态收到 `shutdown` 不能 `exit(0)`（会带走 App），改用 `Notify` 收尾
+- 每个请求独立 `tokio::spawn` + 看门狗：插件 panic 不该炸掉宿主
+- `providers` crate 拆成 `[lib]` + `[[bin]]`，`launch_in_process()` 返回内存管道
+- iOS 上禁用两处外部子进程（`kiro` 的 CLI、`qoder` 的 UMID 组件）
+
+**`patches/gateway.patch`（网关）**
+- `ChildHandle::InProcess` / `ProcessRun::in_process`：进程内没有 pid 可杀
+- `HostOptions.launcher` + `InProcessLauncher` trait + 全局注册槽
+- `bootstrap::start_pack` 在注册了启动器时跳过「入口文件存在性 + chmod +x」
+- `packages::register_bundled`：随包登记（不解包、不验签、无入口文件）
+- `mobile/`：iPad 横屏把底部标签栏改成左侧细条（纯 CSS）
+
+升级上游 = 改 `scripts/sync-upstream.sh` 里的 SHA、重生成补丁、跑一遍 CI。
+
+---
+
+## 构建
+
+### CI（推荐）
+
+`build-ios` 工作流做两件事：
+
+1. `cargo build --release --target aarch64-apple-ios` → `libagent2api_ios_host.a`
+2. `cargo run --bin smoke -- ../providers-pack` → **在本机 macOS 上真的把网关和插件跑起来**
+
+第 2 步比第 1 步有价值：iOS 产物在 runner 上没法执行，而同一份代码编成 macOS 就能跑，
+于是「进程内装载到底通没通」在 CI 里是可验证的，不是「编过了就算过」。
+
+### 本机
+
+交叉编译需要 iPhoneOS SDK。**只有 CommandLineTools 的机器编不了** ——
+`ring` 的构建脚本会卡在 `xcrun --sdk iphoneos`（本项目里 `rustls` / `reqwest` 都依赖它）。
+要么装完整 Xcode，要么用 CI。
+
+本机可以跑冒烟（不需要 iOS SDK）：
+
+```bash
+./scripts/sync-upstream.sh          # 取上游 + 打补丁（上游放在兄弟目录）
+cargo run --release --bin smoke -- ../providers-pack
+```
+
+预期输出（节选）：
+
+```
+[smoke] ✅ 启动成功，用时 852ms
+[smoke] /health → 200 {"authRequired":true,...}
+[smoke] 注册表里的包：["agent2api-providers"]
+Plugin 插件包「agent2api-providers」v3.4.2 已加载，32 家提供商可用
+[smoke] 全部通过
+```
+
+那行 `已加载，32 家提供商可用` 就是移植的验收点：**没有起任何子进程**。
+
+---
+
+## 接进 App
+
+`app/README.md` 有完整步骤，摘要：
+
+1. 把 `libagent2api_ios_host.a` 拖进 Xcode 工程（Link Binary With Libraries）
+2. 把 `agent2api_ios.h` 加进 bridging header
+3. `GatewayBridge.swift` / `GatewayViewController.swift` 加入 target
+4. Storyboard 里 `CAPBridgeViewController` 的 Custom Class 改成 `GatewayViewController`
+5. 把 CI 产出的 `agent2api-pack-resources/` 作为 `pack/` 目录加进 Copy Bundle Resources
+6. `npm run build:ios` 生成 Web 产物
+
+---
+
+## 打包形式的取舍
+
+| 形式 | 前提 | 门槛 | 适合谁 |
+| --- | --- | --- | --- |
+| **ipa**（侧载） | 免费 Apple ID 或开发者证书签名 | 7 天（免费 ID）/ 1 年（付费）重签一次；免费 ID 只有 3 个 App 位 | 只想用，不想折腾系统 |
+| **tipa**（TrollStore） | 系统版本在 TrollStore 支持范围内 | 永久签名、不吊销；需要先装 TrollStore | 想一劳永逸 |
+| **deb**（越狱） | 已越狱 | 能装到 `/Applications`，权限最全；越狱本身有风险 | 已经在越狱环境里 |
+
+三者用的都是**同一份** iOS 静态库与同一份 Web 产物，差别只在签名与安装方式 ——
+所以可以最后再决定，不影响前面的开发。
+
+> 关于「网关能不能常驻后台」：iOS 不允许普通 App 无限期后台运行。网关随 App
+> 进入后台会被挂起，前台恢复后自动继续。桌面端那种「一直在线」的形态在 iOS 上
+> 做不到 —— 这是平台限制，不是移植的缺陷。若需要常驻，得靠越狱形态（deb）配合
+> 后台常驻插件，或让 App 保持前台。

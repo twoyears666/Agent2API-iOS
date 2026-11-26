@@ -1,0 +1,118 @@
+name: build-ios
+
+# 只做一件事：把「网关 + 插件包 + iOS 宿主」编译成 iOS 设备可用的静态库。
+#
+# ── 为什么必须在 CI 上编 ────────────────────────────────────
+# 交叉编译到 `aarch64-apple-ios` 需要 iPhoneOS SDK。只有 CommandLineTools
+# 的机器拿不到它 —— `ring` 的构建脚本会卡在 `xcrun --sdk iphoneos`。
+# GitHub 的 macOS runner 自带完整 Xcode，这是唯一能编出来的地方。
+#
+# ── 为什么分成两个 job ──────────────────────────────────────
+# `rust` 编静态库（慢，要缓存）；`bundle` 只做打包（快），失败时能一眼看出
+# 是编译挂了还是装配挂了。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # 上游钉死的提交（与 scripts/sync-upstream.sh 保持一致）
+  GATEWAY_SHA: e8bed7397aaf9d8962489074557c2f1f1a8d4f97
+  PACK_SHA: 6a1c36c0a092630c031102bc3ed0ef0611c6c3d8
+
+jobs:
+  rust:
+    name: 编译 iOS 静态库
+    runs-on: macos-15
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+        with:
+          path: angent2api-ios
+
+      - name: 取上游并打补丁
+        working-directory: ${{ github.workspace }}/angent2api-ios
+        run: |
+          chmod +x scripts/sync-upstream.sh
+          ./scripts/sync-upstream.sh
+        env:
+          GATEWAY_SHA: ${{ env.GATEWAY_SHA }}
+          PACK_SHA: ${{ env.PACK_SHA }}
+
+      - name: 装 Rust 工具链
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-ios
+          rustc --version
+          xcodebuild -version
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            angent2api-ios/target
+          key: ios-${{ runner.os }}-${{ hashFiles('angent2api-ios/Cargo.toml', 'angent2api-ios/patches/*.patch') }}
+          restore-keys: ios-${{ runner.os }}-
+
+      - name: 编译（设备 arm64）
+        working-directory: ${{ github.workspace }}/angent2api-ios
+        run: cargo build --release --target aarch64-apple-ios
+
+      - name: 冒烟（本机 macOS，验证网关能起来、插件能在进程内装载）
+        working-directory: ${{ github.workspace }}/angent2api-ios
+        # iOS 目标编出来的东西没法在 runner 上跑（要真机/模拟器）。
+        # 但同一份代码编成 macOS 就能跑 —— 这是唯一能在 CI 里验证
+        # 「进程内装载真的通了」的手段，比只编过有价值得多。
+        run: cargo run --release --bin smoke -- ../providers-pack
+
+      - name: 收集产物
+        run: |
+          mkdir -p out/include out/lib
+          cp angent2api-ios/target/aarch64-apple-ios/release/libagent2api_ios_host.a out/lib/
+          cp angent2api-ios/app/agent2api_ios.h out/include/
+          ls -lh out/lib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-ios-staticlib
+          path: out/
+
+  bundle:
+    name: 装配插件包资源
+    runs-on: macos-15
+    needs: rust
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+        with:
+          path: angent2api-ios
+
+      - name: 取上游并打补丁
+        working-directory: ${{ github.workspace }}/angent2api-ios
+        run: |
+          chmod +x scripts/sync-upstream.sh
+          ./scripts/sync-upstream.sh
+
+      - name: 抽出插件包资源
+        working-directory: ${{ github.workspace }}
+        run: |
+          # 打进 App bundle 的只有清单与界面资源 —— 代码已经链进静态库了。
+          mkdir -p out/pack
+          cp providers-pack/pack.json out/pack/
+          cp -R providers-pack/ui out/pack/ui
+          cp -R providers-pack/assets out/pack/assets
+          python3 - <<'PY'
+          import json
+          m = json.load(open('out/pack/pack.json'))
+          print('包:', m['id'], m['version'], '提供商', len(m['providers']), '个')
+          PY
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-pack-resources
+          path: out/pack

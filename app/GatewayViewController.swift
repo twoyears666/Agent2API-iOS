@@ -1,0 +1,71 @@
+import Capacitor
+import UIKit
+import WebKit
+
+/**
+ 把「本机网关地址」注入页面。
+
+ ── 为什么要单独一个视图控制器 ──────────────────────────────
+ 手机端界面（`mobile/`）不知道自己连的是哪台网关：地址由用户在「服务器」页填。
+ iOS 上多出第三种形态 —— 网关是链进本 App 的，绑在 127.0.0.1 的固定端口上，
+ 用户既不知道也不该填。原生侧把地址塞进 `window.__A2A_LOCAL_GATEWAY__`，
+ 界面的 `servers.ts: builtinServer()` 认这个全局，把它当成兜底服务器
+ （用户自己配过就听用户的，见那里的注释）。
+
+ ── 为什么要在 super 之前起网关 ────────────────────────────
+ 界面第一帧就会 `fetch /api/*`。等 WebView 起来再起网关，用户看到的是满屏
+ 「无法连接网关」。所以在 `super.viewDidLoad()`（Capacitor 在这里创建并加载
+ WebView）之前同步把网关拉起来。
+
+ ── 为什么要 reload 一次 ───────────────────────────────────
+ 用户脚本（`WKUserScript`）只能在 WebView 创建之后装，而那时首帧已经在
+ 加载了 —— 装完不重载，首帧的 JS 读不到全局变量。于是：先 `evaluateJavaScript`
+ 尽量赶上首帧（多数情况下赶得上，因为网关启动耗时远超 WebView 解析），
+ 再装 `documentStart` 脚本并 reload 一次兜底。重载发生在本地，代价是一次
+ 白屏闪烁，远小于「一屏错误提示」。
+
+ ── 怎么接进工程 ───────────────────────────────────────────
+ `Main.storyboard` 里那个 `CAPBridgeViewController` 的 Custom Class 改成
+ `GatewayViewController`（见 app/README.md）。
+ */
+final class GatewayViewController: CAPBridgeViewController {
+
+    override func viewDidLoad() {
+        // ① 先把网关拉起来（阻塞约 1 秒，首次启动会开库、读配置、登记插件包）
+        let pack = Bundle.main.path(forResource: "pack", ofType: nil)
+        _ = GatewayBridge.shared.start(packDirectory: pack)
+
+        // ② 再让 Capacitor 创建并加载 WebView
+        super.viewDidLoad()
+
+        injectGatewayAddress()
+    }
+
+    private func injectGatewayAddress() {
+        guard let base = GatewayBridge.shared.baseURL else {
+            // 起不来时不注入：界面的 `builtinServer()` 返回 nil，会落到
+            // 「请配置服务器」页 —— 那是用户唯一还能操作的地方（可以连别的网关）。
+            NSLog("[Gateway] 未启动，界面将显示服务器配置页")
+            return
+        }
+        let source = "window.__A2A_LOCAL_GATEWAY__ = '\(base)';"
+        guard let webView else { return }
+
+        // 首帧：尽量在页面脚本执行前塞进去
+        webView.evaluateJavaScript(source, completionHandler: nil)
+
+        // 兜底：之后每次文档开始都注入（含 reload 与前进后退）
+        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        webView.configuration.userContentController.addUserScript(script)
+
+        // 首帧多半已经跑过 JS 了，重载一次让 documentStart 脚本生效。
+        // 只在还没拿到过地址时做一次，避免 reload 循环。
+        if !didReload {
+            didReload = true
+            webView.reload()
+        }
+    }
+
+    /// 只重载一次（见上）。
+    private var didReload = false
+}

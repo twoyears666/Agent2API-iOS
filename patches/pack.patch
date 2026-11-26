@@ -1,0 +1,604 @@
+diff --git a/crates/provider-sdk/src/lib.rs b/crates/provider-sdk/src/lib.rs
+index 96cdc14..cf8d05d 100644
+--- a/crates/provider-sdk/src/lib.rs
++++ b/crates/provider-sdk/src/lib.rs
+@@ -52,7 +52,9 @@ pub use provider::{
+     SCHEDULES_LIST_METHOD, UNSUPPORTED_PREFIX,
+ };
+ pub use retry::{RetryDecision, RETRY_DECISION_METHOD};
+-pub use serve::{serve, serve_blocking, serve_blocking_with, serve_with, ServeOptions};
++pub use serve::{
++    serve, serve_blocking, serve_blocking_with, serve_transport, serve_with, ServeOptions, Transport,
++};
+ 
+ /// 打一条日志到网关的运行日志页。
+ ///
+diff --git a/crates/provider-sdk/src/serve.rs b/crates/provider-sdk/src/serve.rs
+index bdeb774..a11ae50 100644
+--- a/crates/provider-sdk/src/serve.rs
++++ b/crates/provider-sdk/src/serve.rs
+@@ -26,19 +26,26 @@
+ 
+ use std::collections::HashMap;
+ use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+-use std::sync::{Arc, OnceLock};
++use std::sync::Arc;
+ 
+ use agent2api_provider_protocol as proto;
+ use serde_json::Value;
+-use tokio::sync::{oneshot, Mutex, RwLock, Semaphore};
++use tokio::io::{AsyncRead, AsyncWrite};
++use tokio::sync::{oneshot, Mutex, Notify, RwLock, Semaphore};
+ 
+ use crate::ctx::{CallGateway, PluginCtx, StoreError};
+ pub use crate::errors::{control_error_with_sign_in, control_error_with_timing};
+ use crate::provider::{BoxProvider, ConversationSink, Provider, SinkInner};
+-pub use crate::serve_options::{serve_blocking, serve_blocking_with, ServeOptions};
++pub use crate::serve_options::{serve_blocking, serve_blocking_with, ServeOptions, Transport};
+ 
+ /// 全局宿主句柄（供 `log_info!` 这类宏在任意位置打日志）。
+-static HOST: OnceLock<Arc<Serve>> = OnceLock::new();
++///
++/// ── 为什么不是 `OnceLock` ──────────────────────────────────
++/// 独立进程形态一个进程只跑一次，`OnceLock` 够用。进程内形态不同：网关
++/// 重启插件（崩溃恢复、切换包）时会在**同一个进程**里再起一个宿主，
++/// 而 `OnceLock` 只能写一次 —— 第二次会静默失败，日志从此全打到
++/// 已经死掉的那个宿主上。这里用可替换的槽位。
++static HOST: std::sync::RwLock<Option<Arc<Serve>>> = std::sync::RwLock::new(None);
+ 
+ /// 启动插件主循环（在 tokio 运行时里调用）。
+ ///
+@@ -48,19 +55,37 @@ pub async fn serve(providers: Vec<BoxProvider>) -> std::io::Result<()> {
+ }
+ 
+ pub async fn serve_with(providers: Vec<BoxProvider>, options: ServeOptions) -> std::io::Result<()> {
+-    let host = Arc::new(Serve::new(providers, options));
+-    let _ = HOST.set(host.clone());
++    serve_transport(providers, options, Transport::Stdio).await
++}
++
++/// 在指定传输上启动插件主循环。
++///
++/// 进程内形态（iOS：不能 spawn 子进程）用 `Transport::duplex()` 建一对内存
++/// 管道，把插件侧传进来，网关侧自己按 NDJSON 分帧读写。协议、握手、方法表、
++/// 背压窗口全部与独立进程形态一致。
++pub async fn serve_transport(
++    providers: Vec<BoxProvider>,
++    options: ServeOptions,
++    transport: Transport,
++) -> std::io::Result<()> {
++    let in_process = matches!(transport, Transport::Duplex { .. });
++    let (reader, writer): (Box<dyn AsyncRead + Send + Unpin>, Box<dyn AsyncWrite + Send + Unpin>) =
++        match transport {
++            Transport::Stdio => (Box::new(tokio::io::stdin()), Box::new(tokio::io::stdout())),
++            Transport::Duplex { reader, writer } => (reader, writer),
++        };
++    let host = Arc::new(Serve::new(providers, options, reader, writer, in_process));
++    if let Ok(mut slot) = HOST.write() { *slot = Some(host.clone()); }
+     host.run().await
+ }
+ 
+ /// 打一条日志到网关（由 `log_info!` 等宏调用）。
+ pub fn emit_log(level: &str, message: String) {
+-    let Some(host) = HOST.get() else {
++    let Some(host) = HOST.read().ok().and_then(|slot| slot.clone()) else {
+         // 还没启动：stderr 是唯一通道（正常不会走到这里）
+         eprintln!("[{level}] {message}");
+         return;
+     };
+-    let host = host.clone();
+     let level = level.to_string();
+     let context = crate::log_context::current();
+     // 不等待：日志是旁路，阻塞业务不值得。写失败也无所谓。
+@@ -117,8 +142,12 @@ impl Cancel {
+ pub(crate) struct Serve {
+     /// 所有 provider（`Arc` 是为了让派发出去的 task 能持有）。
+     providers: Vec<Arc<dyn Provider>>,
+-    /// 网关的写端。
+-    out: Mutex<tokio::io::Stdout>,
++    /// 网关的写端（独立进程是 stdout，进程内是注入的管道）。
++    out: Mutex<Box<dyn AsyncWrite + Send + Unpin>>,
++    /// 网关的读端（`run()` 取走一次；取走后为 None）。
++    reader: Mutex<Option<Box<dyn AsyncRead + Send + Unpin>>>,
++    /// 是否进程内形态。决定 `shutdown` 能不能真的结束进程。
++    in_process: bool,
+     /// 回调的应答等待者。
+     pending: Mutex<HashMap<i64, oneshot::Sender<Result<Value, proto::WireError>>>>,
+     /// 下一个请求 id（0 保留给通知）。
+@@ -131,6 +160,16 @@ pub(crate) struct Serve {
+     /// 正在关闭。
+     closing: AtomicBool,
+     cleanup: Mutex<Option<Result<(), String>>>,
++    /// 让读循环主动收尾的信号。
++    ///
++    /// ── 为什么需要它 ────────────────────────────────────────────
++    /// 独立进程形态收到 `shutdown` 直接 `exit(0)`，读循环怎么退都无所谓。
++    /// 进程内形态不能 `exit`，只能靠"网关关掉它那端管道 → 我们读到 EOF"。
++    /// 但网关发完 `shutdown` 并不会主动关管道（它要等我们退出），于是两边
++    /// 互等，一直耗到网关的回收超时，最后被判定成"未确认退出" —— 表现是
++    /// 每次关闭都要卡两秒，而且重启流程会以为旧实例还活着。
++    /// 所以收到 `shutdown` 后由我们自己叫停读循环。
++    stop: Notify,
+ }
+ 
+ /// 一条在途流式调用的状态。
+@@ -140,10 +179,18 @@ struct Running {
+ }
+ 
+ impl Serve {
+-    fn new(providers: Vec<BoxProvider>, options: ServeOptions) -> Self {
++    fn new(
++        providers: Vec<BoxProvider>,
++        options: ServeOptions,
++        reader: Box<dyn AsyncRead + Send + Unpin>,
++        writer: Box<dyn AsyncWrite + Send + Unpin>,
++        in_process: bool,
++    ) -> Self {
+         Self {
+             providers: providers.into_iter().map(Arc::from).collect(),
+-            out: Mutex::new(tokio::io::stdout()),
++            out: Mutex::new(writer),
++            reader: Mutex::new(Some(reader)),
++            in_process,
+             pending: Mutex::new(HashMap::new()),
+             next_id: AtomicI64::new(1),
+             env: RwLock::new(None),
+@@ -151,6 +198,7 @@ impl Serve {
+             running: Mutex::new(HashMap::new()),
+             closing: AtomicBool::new(false),
+             cleanup: Mutex::new(None),
++            stop: Notify::new(),
+         }
+     }
+ 
+@@ -219,10 +267,17 @@ impl Serve {
+     }
+ 
+     async fn run(self: &Arc<Self>) -> std::io::Result<()> {
+-        let stdin = tokio::io::stdin();
+-        let mut reader = proto::frame::buffered(stdin);
++        let reader = self.reader.lock().await.take()
++            .ok_or_else(|| std::io::Error::other("插件读端已被取走"))?;
++        let mut reader = proto::frame::buffered(reader);
+         loop {
+-            match proto::read_frame(&mut reader).await {
++            // `biased` + 先看停止信号：已经叫停就不要再读一帧。
++            let frame = tokio::select! {
++                biased;
++                _ = self.stop.notified() => break,
++                frame = proto::read_frame(&mut reader) => frame,
++            };
++            match frame {
+                 Ok(Some(frame)) => match frame.kind() {
+                     proto::FrameKind::Request => {
+                         if self.closing.load(Ordering::Acquire) {
+@@ -253,7 +308,11 @@ impl Serve {
+                 Err(e) => { let _ = self.shutdown_providers().await; return Err(e); }
+             }
+         }
+-        self.shutdown_providers().await.map_err(std::io::Error::other)
++        let result = self.shutdown_providers().await.map_err(std::io::Error::other);
++        // 退出时清掉全局句柄：进程内形态下这个进程还活着，留着会让
++        // 下一个宿主启动之前的日志打到一个已经停掉的宿主上。
++        if let Ok(mut slot) = HOST.write() { *slot = None; }
++        result
+     }
+ 
+     /// 派发一个请求到独立 task。
+@@ -291,12 +350,35 @@ impl Serve {
+         let timeouts = serde_json::from_value::<crate::timeouts::Timeouts>(
+             params.get("timeouts").cloned().unwrap_or(Value::Null),
+         ).unwrap_or_default();
+-        tokio::spawn(async move {
++        let task = tokio::spawn(async move {
+             crate::timeouts::scope(
+                 timeouts,
+                 crate::log_context::scope(context, host.handle(id, &method, params)),
+             ).await;
+         });
++        // ── 进程内形态的 panic 隔离 ──────────────────────────
++        // 独立进程里 provider 的 panic 只会打死那个子进程，网关重启它即可。
++        // 进程内形态没有这层边界：一次 panic 会带走整个 App。
++        //
++        // `panic = "unwind"` 下 tokio 会把 task 里的 panic 收成 `JoinError`，
++        // 进程本身不会死 —— 但那条请求会永远没有应答，网关只能干等到超时。
++        // 所以这里盯着 JoinHandle，把 panic 转成本次请求的错误应答。
++        let watchdog_host = self.clone();
++        tokio::spawn(async move {
++            if let Err(error) = task.await {
++                if error.is_panic() {
++                    watchdog_host
++                        .reply_err(
++                            id,
++                            proto::WireError::with_code(
++                                "插件内部错误（panic 已隔离）",
++                                proto::WireError::INTERNAL,
++                            ),
++                        )
++                        .await;
++                }
++            }
++        });
+     }
+ 
+     /// 处理一个请求（在独立 task 里）。
+@@ -308,7 +390,12 @@ impl Serve {
+                 match self.shutdown_providers().await {
+                     Ok(()) => {
+                         self.reply(id, Value::Null).await;
+-                        std::process::exit(0);
++                        // 进程内形态下 `exit(0)` 会连宿主 App 一起杀掉：
++                        // 应答写完就够了，剩下的交给读循环收尾。
++                        if !self.in_process {
++                            std::process::exit(0);
++                        }
++                        self.stop.notify_one();
+                     }
+                     Err(message) => self.reply_err(id, crate::errors::to_wire_error(message)).await,
+                 }
+diff --git a/crates/provider-sdk/src/serve_options.rs b/crates/provider-sdk/src/serve_options.rs
+index 87537c4..a19282d 100644
+--- a/crates/provider-sdk/src/serve_options.rs
++++ b/crates/provider-sdk/src/serve_options.rs
+@@ -1,4 +1,5 @@
+ use agent2api_provider_protocol as proto;
++use tokio::io::{AsyncRead, AsyncWrite};
+ 
+ use crate::provider::BoxProvider;
+ 
+@@ -8,6 +9,43 @@ pub struct ServeOptions {
+     pub on_init: Option<fn(&proto::HostEnv) -> std::io::Result<()>>,
+ }
+ 
++/// 插件宿主与网关之间的字节通道。
++///
++/// ── 为什么要有这个枚举 ──────────────────────────────────────
++/// 独立进程形态下通道就是 stdin/stdout，写死没问题。但进程内形态
++/// （iOS 不允许 spawn 子进程，见 README「平台包」一节）没有 stdin/stdout
++/// 可用，网关和插件只能通过 `tokio::io::duplex` 之类的内存管道对话。
++/// 协议本身（NDJSON 分帧）对通道形态一无所知，所以这里只换字节端，
++/// 分帧、握手、RPC 方法表、背压窗口全部原样复用。
++pub enum Transport {
++    /// 独立进程：stdin 读、stdout 写。
++    Stdio,
++    /// 进程内：由调用方注入读写端。
++    Duplex {
++        reader: Box<dyn AsyncRead + Send + Unpin>,
++        writer: Box<dyn AsyncWrite + Send + Unpin>,
++    },
++}
++
++impl Transport {
++    /// 用一对内存管道建立进程内通道，返回（插件侧，网关侧）。
++    ///
++    /// 网关侧拿到的是 `(AsyncRead, AsyncWrite)` 裸端，直接按现有
++    /// `proto::read_frame` / `proto::write_frame` 使用即可。
++    pub fn duplex() -> (Self, tokio::io::DuplexStream, tokio::io::DuplexStream) {
++        let (gateway_writer, plugin_reader) = tokio::io::duplex(1 << 16);
++        let (plugin_writer, gateway_reader) = tokio::io::duplex(1 << 16);
++        (
++            Transport::Duplex {
++                reader: Box::new(plugin_reader),
++                writer: Box::new(plugin_writer),
++            },
++            gateway_reader,
++            gateway_writer,
++        )
++    }
++}
++
+ pub fn serve_blocking(providers: Vec<BoxProvider>) {
+     serve_blocking_with(providers, ServeOptions::default());
+ }
+diff --git a/crates/providers/Cargo.toml b/crates/providers/Cargo.toml
+index b11f2b7..d4d4f13 100644
+--- a/crates/providers/Cargo.toml
++++ b/crates/providers/Cargo.toml
+@@ -8,6 +8,12 @@ license-file.workspace = true
+ repository.workspace = true
+ homepage.workspace = true
+ 
++# 同一个 crate 两种形态：桌面端仍是可执行文件（网关 spawn 它），
++# iOS 侧按库链接（系统禁止 spawn 子进程）。两边共用同一份实现。
++[lib]
++name = "agent2api_providers"
++path = "src/lib.rs"
++
+ [[bin]]
+ name = "agent2api-providers"
+ path = "src/main.rs"
+diff --git a/crates/providers/src/lib.rs b/crates/providers/src/lib.rs
+new file mode 100644
+index 0000000..dab00b0
+--- /dev/null
++++ b/crates/providers/src/lib.rs
+@@ -0,0 +1,149 @@
++//! Agent2API 官方提供商插件包。
++//!
++//! ── 这个 crate 是什么 ───────────────────────────────────────
++//! 21 家提供商的实现（从网关的 `core/providers/` 搬来）。两种装载形态：
++//!
++//!   1. **独立进程**（桌面端，默认）：网关 spawn 它，通过 stdin/stdout 的
++//!      JSON 行 RPC 调用。入口是 `main.rs` → [`run_cli`]。
++//!   2. **进程内**（iOS）：系统不允许 spawn 子进程，网关与插件改为在同一
++//!      进程里用一对内存管道对话。入口是 [`run_in_process`]。
++//!
++//! 两种形态走的是同一套协议、同一份 provider 实现、同一个 `serve()` 主循环，
++//! 差别只在 [`Transport`]：stdio 还是 `tokio::io::duplex`。
++//!
++//! ── 为什么独立成包而不是留在网关里 ──────────────────────────
++//! 三条理由，按重要性排：
++//!   1. **稳定性**：网关 release 是 `panic = "abort"`，一家 provider 里的
++//!      一个越界索引就能带走整个桌面应用。拆出去之后它只带走这个进程。
++//!   2. **可替换**：用户装什么包、装哪个版本，与网关的发版节奏解耦。
++//!   3. **可维护**：加一家 provider 只改这个仓库，不必碰网关的
++//!      `ProviderKind` / `PROVIDERS` / 账号层 / 前端表单。
++//!
++//! ── 目录约定 ────────────────────────────────────────────────
++//! 每家一个子模块，与网关原来的 `core/providers/<name>/` 一一对应：
++//! ```text
++//! src/
++//!   main.rs        入口（本文件）
++//!   providers/
++//!     mod.rs       注册表：把各家实现装进 Vec<Box<dyn Provider>>
++//!     demo/        示例实现（验证整条链路；同时是写新 provider 的模板）
++//!     workbuddy/   以下逐家从网关搬来
++//!     raccoon/
++//!     …
++//! ```
++//!
++//! ── 迁移进度 ────────────────────────────────────────────────
++//! 目前只有 `demo`（示例）。其余 21 家按计划 P2–P4 逐批搬入 ——
++//! 搬运时**代码基本原样**，只把 `crate::server::…` 的路径改成
++//! `agent2api_provider_sdk::…`，因为共享类型已经在协议 crate 里了。
++
++#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
++// ── 关于上面这条 deny ───────────────────────────────────────
++// 独立进程形态下，插件崩溃不会带走网关，但会打断所有在途请求。所以这里比
++// 网关更严：连 `unwrap` 都不允许（网关只是「尽量不写」，这里是编译期禁止）。
++//
++// ⚠️ 进程内形态（iOS）**没有**这层保护：provider 里的一次 panic 会直接
++// 带走整个 App。本 crate 的 release profile 是 `panic = "unwind"`，主循环
++// 把每个请求都 spawn 成独立 task 并另起一个看门狗 await 它的 `JoinHandle`，
++// panic 会被 tokio 收成 `JoinError`，看门狗据此把该请求回成错误应答 ——
++// 这是进程内形态下唯一的隔离手段，改动派发路径时不要去掉。
++
++#[cfg(any(feature = "loomy", feature = "zcode"))]
++mod anthropic;
++mod beijing;
++mod catalog_backoff;
++mod catalog_ledger;
++mod content_block;
++mod crypto;
++mod dpop;
++mod errors;
++mod flight;
++mod headers;
++mod http;
++mod ids;
++mod json;
++mod limits;
++mod model_rules;
++mod native_search;
++mod paths;
++mod proxy_util;
++mod queue;
++mod quota;
++mod logging;
++mod onboarding;
++mod providers;
++mod readiness;
++mod reasoning;
++mod response_stream;
++mod sse;
++mod sse_events;
++mod stall;
++mod telemetry;
++mod store;
++mod timeouts;
++mod timeutil;
++mod workbuddy_shared;
++
++/// 独立进程形态的入口（`main.rs` 调它）。
++pub fn run_cli() {
++    agent2api_provider_sdk::serve_blocking_with(providers::registry(), options());
++}
++
++fn options() -> agent2api_provider_sdk::ServeOptions {
++    agent2api_provider_sdk::ServeOptions {
++        on_init: Some(|env| paths::init(&env.data_dir)),
++    }
++}
++
++/// 进程内形态的入口（iOS）。
++///
++/// 调用方拿到返回的两端：`transport` 交给 [`serve_transport`]，网关侧那对
++/// 裸端按现有 `read_frame` / `write_frame` 直接读写即可 —— 与 spawn 出来的
++/// 子进程在协议层面完全不可区分，所以网关侧不需要第二套 RPC 实现。
++///
++/// 必须在一个 tokio 运行时里调用。
++pub fn in_process_transport() -> (
++    agent2api_provider_sdk::Transport,
++    tokio::io::DuplexStream,
++    tokio::io::DuplexStream,
++) {
++    agent2api_provider_sdk::Transport::duplex()
++}
++
++/// 在进程内跑插件主循环（不阻塞，返回 JoinHandle）。
++pub fn spawn_in_process(
++    transport: agent2api_provider_sdk::Transport,
++) -> tokio::task::JoinHandle<std::io::Result<()>> {
++    tokio::spawn(agent2api_provider_sdk::serve_transport(
++        providers::registry(),
++        options(),
++        transport,
++    ))
++}
++
++/// 进程内形态的一站式入口：起一个插件实例，返回网关侧要用的两端。
++///
++/// iOS 外壳的 `InProcessLauncher` 实现体就是这一行：
++///
++/// ```ignore
++/// impl agent2api_server::plugin_host::InProcessLauncher for ProvidersLauncher {
++///     fn launch(&self, _pack_id: &str, _data_dir: &str)
++///         -> Result<agent2api_server::plugin_host::PluginTransport, String>
++///     {
++///         let (reader, writer) = agent2api_providers::launch_in_process();
++///         Ok(agent2api_server::plugin_host::PluginTransport { reader, writer })
++///     }
++/// }
++/// ```
++///
++/// 返回的句柄要留住：它是插件的生命周期。句柄被 drop 掉任务仍在跑，
++/// 但就没法主动 abort 了 —— 正常关闭走协议里的 `shutdown` 帧即可。
++pub fn launch_in_process() -> (
++    tokio::io::DuplexStream,
++    tokio::io::DuplexStream,
++    tokio::task::JoinHandle<std::io::Result<()>>,
++) {
++    let (transport, gateway_reader, gateway_writer) = in_process_transport();
++    let handle = spawn_in_process(transport);
++    (gateway_reader, gateway_writer, handle)
++}
+diff --git a/crates/providers/src/main.rs b/crates/providers/src/main.rs
+index a8da7bd..8e37eb4 100644
+--- a/crates/providers/src/main.rs
++++ b/crates/providers/src/main.rs
+@@ -1,82 +1,7 @@
+-//! Agent2API 官方提供商插件包。
++//! 独立进程形态的薄壳入口。
+ //!
+-//! ── 这个 crate 是什么 ───────────────────────────────────────
+-//! 一个**独立的可执行文件**：网关 spawn 它，通过 stdin/stdout 的 JSON 行
+-//! RPC 调用它。它包含 21 家提供商的实现（从网关的 `core/providers/` 搬来）。
+-//!
+-//! ── 为什么独立成包而不是留在网关里 ──────────────────────────
+-//! 三条理由，按重要性排：
+-//!   1. **稳定性**：网关 release 是 `panic = "abort"`，一家 provider 里的
+-//!      一个越界索引就能带走整个桌面应用。拆出去之后它只带走这个进程。
+-//!   2. **可替换**：用户装什么包、装哪个版本，与网关的发版节奏解耦。
+-//!   3. **可维护**：加一家 provider 只改这个仓库，不必碰网关的
+-//!      `ProviderKind` / `PROVIDERS` / 账号层 / 前端表单。
+-//!
+-//! ── 目录约定 ────────────────────────────────────────────────
+-//! 每家一个子模块，与网关原来的 `core/providers/<name>/` 一一对应：
+-//! ```text
+-//! src/
+-//!   main.rs        入口（本文件）
+-//!   providers/
+-//!     mod.rs       注册表：把各家实现装进 Vec<Box<dyn Provider>>
+-//!     demo/        示例实现（验证整条链路；同时是写新 provider 的模板）
+-//!     workbuddy/   以下逐家从网关搬来
+-//!     raccoon/
+-//!     …
+-//! ```
+-//!
+-//! ── 迁移进度 ────────────────────────────────────────────────
+-//! 目前只有 `demo`（示例）。其余 21 家按计划 P2–P4 逐批搬入 ——
+-//! 搬运时**代码基本原样**，只把 `crate::server::…` 的路径改成
+-//! `agent2api_provider_sdk::…`，因为共享类型已经在协议 crate 里了。
+-
+-#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+-// ── 关于上面这条 deny ───────────────────────────────────────
+-// 插件进程崩溃不会带走网关，但会打断所有在途请求。所以这里比网关更严：
+-// 连 `unwrap` 都不允许（网关只是「尽量不写」，这里是编译期禁止）。
+-// 确实需要的地方用 `guard()` 显式兜住并记日志。
+-
+-#[cfg(any(feature = "loomy", feature = "zcode"))]
+-mod anthropic;
+-mod beijing;
+-mod catalog_backoff;
+-mod catalog_ledger;
+-mod content_block;
+-mod crypto;
+-mod dpop;
+-mod errors;
+-mod flight;
+-mod headers;
+-mod http;
+-mod ids;
+-mod json;
+-mod limits;
+-mod model_rules;
+-mod native_search;
+-mod paths;
+-mod proxy_util;
+-mod queue;
+-mod quota;
+-mod logging;
+-mod onboarding;
+-mod providers;
+-mod readiness;
+-mod reasoning;
+-mod response_stream;
+-mod sse;
+-mod sse_events;
+-mod stall;
+-mod telemetry;
+-mod store;
+-mod timeouts;
+-mod timeutil;
+-mod workbuddy_shared;
++//! 全部实现都在 `lib.rs`；这里只是让桌面端仍然能拿到一个可执行文件。
+ 
+ fn main() {
+-    agent2api_provider_sdk::serve_blocking_with(
+-        providers::registry(),
+-        agent2api_provider_sdk::ServeOptions {
+-            on_init: Some(|env| paths::init(&env.data_dir)),
+-        },
+-    );
++    agent2api_providers::run_cli();
+ }
+diff --git a/crates/providers/src/providers/kiro/local.rs b/crates/providers/src/providers/kiro/local.rs
+index baf0de8..3883f4a 100644
+--- a/crates/providers/src/providers/kiro/local.rs
++++ b/crates/providers/src/providers/kiro/local.rs
+@@ -414,6 +414,16 @@ pub fn kiro_executable() -> Option<PathBuf> {
+ }
+ 
+ /// 让 kiro-cli 自己续期一次（它比我们更清楚自己的凭证形态）。
++///
++/// iOS 上不存在外部 CLI，也没有 `posix_spawn` 权限：直接返回 None，
++/// 让上层走「读本地凭证」的路径（`read_cli`）。
++#[cfg(target_os = "ios")]
++pub async fn refresh_with_cli() -> Option<Credentials> {
++    None
++}
++
++/// 让 kiro-cli 自己续期一次（它比我们更清楚自己的凭证形态）。
++#[cfg(not(target_os = "ios"))]
+ pub async fn refresh_with_cli() -> Option<Credentials> {
+     let executable = kiro_executable()?;
+     let mut command = tokio::process::Command::new(executable);
+diff --git a/crates/providers/src/providers/qoder/risk.rs b/crates/providers/src/providers/qoder/risk.rs
+index 313c5a2..e352a2a 100644
+--- a/crates/providers/src/providers/qoder/risk.rs
++++ b/crates/providers/src/providers/qoder/risk.rs
+@@ -334,6 +334,16 @@ fn client_version(site: Site) -> String {
+ /// Windows / macOS 带 `--account-stdin` 并把 `{"account":"<uid>"}` 写进 stdin
+ /// （与客户端一致）；Linux 只传 env。stdout 限制 1 MiB，整段调用限时 25 秒。
+ async fn run_component(component: &Component, uid: &str) -> Result<RiskIdentity, String> {
++    #[cfg(target_os = "ios")]
++    {
++        // iOS 不允许 spawn 外部可执行文件（AMFI）。UMID 组件拿不到，
++        // 但这条路径只影响风控指纹，签到本身仍可继续 —— 让调用方降级。
++        let _ = (component, uid);
++        return Err("iOS 不支持调用 UMID 外部组件".to_string());
++    }
++
++    #[cfg(not(target_os = "ios"))]
++    {
+     use tokio::io::AsyncWriteExt;
+ 
+     let mut command = tokio::process::Command::new(&component.exe);
+@@ -384,6 +394,7 @@ async fn run_component(component: &Component, uid: &str) -> Result<RiskIdentity,
+         machine_code: pick("machineCode")?,
+         machine_type: pick("machineType")?,
+     })
++    }
+ }
+ 
+ fn truncate(text: &str, limit: usize) -> String {

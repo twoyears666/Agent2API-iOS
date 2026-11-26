@@ -1,0 +1,558 @@
+diff --git a/desktop-tauri/mobile/src/styles/mobile.css b/desktop-tauri/mobile/src/styles/mobile.css
+index 2349b92..5319e4a 100644
+--- a/desktop-tauri/mobile/src/styles/mobile.css
++++ b/desktop-tauri/mobile/src/styles/mobile.css
+@@ -291,3 +291,65 @@ body {
+ 
+ /* 指示器定位基准：原 .m-page 没有 position 声明，这里补一条，不覆盖任何规则 */
+ .m-page { position: relative; }
++
++/* ═══════════ iPad 横屏：底部标签栏改成左侧细条 ═══════════ */
++/*
++ * 只在「够宽 + 够高 + 横屏」时启用：iPad 全部尺寸命中，iPhone 横屏不命中
++ * （Pro Max 横屏高度只有 430，够不到 600 的下限）—— 手机上把导航搬去侧边
++ * 反而更难点，那 5 个图标本来就该由拇指够到。
++ *
++ * 做法是纯 CSS，不动 DOM 结构：
++ *   · `.m-tabbar` 从流内底栏变成 fixed 竖条，图标在上、小字在下；
++ *   · `.m-app` 用 padding-left 让出这条宽度，正文 / 返回栏 / 滚动区一起右移；
++ *   · 内边距挂在 `:has()` 上而不是无条件加 —— 二级页本来就不显示标签栏
++ *     （见 Shell.tsx 的 TabBar），无条件加会在那些页留下一条空白竖带。
++ *
++ * 为什么是 fixed 而不是把 `.m-app` 改成横向 flex：`.m-app` 的子节点里还有
++ * 返回栏、浮层、Toast，横向 flex 会把它们全部重排；fixed 只影响导航本身。
++ */
++@media (orientation: landscape) and (min-width: 700px) and (min-height: 600px) {
++  :root { --m-rail-w: 60px; }
++
++  .m-app:has(> .m-tabbar) {
++    padding-left: calc(var(--m-rail-w) + env(safe-area-inset-left, 0px));
++  }
++
++  .m-app .m-tabbar {
++    position: fixed;
++    left: 0;
++    top: 0;
++    bottom: 0;
++    z-index: 30;
++    width: calc(var(--m-rail-w) + env(safe-area-inset-left, 0px));
++    /* ui-kit 的 .m-tabbar 写死了 height = 标签栏高度；竖条要靠 top/bottom 撑满 */
++    height: auto;
++    flex-direction: column;
++    align-items: stretch;
++    justify-content: flex-start;
++    gap: 4px;
++    /* 竖条贴着屏幕左边，底部安全区交给 padding-bottom；横屏的刘海在左边 */
++    padding: calc(10px + env(safe-area-inset-top, 0px)) 4px 10px calc(4px + env(safe-area-inset-left, 0px));
++    border-top: 0;
++    border-right: 1px solid var(--m-line);
++  }
++
++  /* 底栏里每项是 flex-1 均分宽度；竖条里要按内容高度堆叠，不能均分高度 */
++  .m-app .m-tabbar .m-tab {
++    flex: 0 0 auto;
++    width: 100%;
++    height: auto;
++    padding: 7px 2px 6px;
++    gap: 3px;
++    position: relative;
++  }
++
++  /* 状态点原来靠列间距占一行，竖条里改成角标压在右上 */
++  .m-app .m-tabbar .m-tab .m-dot {
++    position: absolute;
++    top: 5px;
++    right: 9px;
++  }
++
++  /* 升级提示原先是「浮在底栏之上」，横屏没有底栏了，贴底即可 */
++  .m-notice-update { bottom: calc(12px + var(--m-safe-b)); }
++}
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
+index 9d1c424..f0a08fb 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
+@@ -417,19 +417,32 @@ pub(super) async fn start_pack(
+         .and_then(|manifest| install::entry_for_target(manifest, &super::rpc::target_triple()))
+         .unwrap_or_else(|| pack.entry.clone());
+     let exe = dir.join(&entry);
+-    if !exe.exists() {
+-        logging::log(
+-            "Plugin",
+-            &format!("插件入口不存在（{}），跳过", exe.display()),
+-        );
+-        return None;
+-    }
+-    if let Err(reason) = super::packages::ensure_entry_executable(&exe) {
+-        logging::log("Plugin", &format!("插件包「{}」不可用：{reason}", pack.id));
+-        return None;
++    let launcher = super::rpc::in_process_launcher();
++    // ── 进程内形态没有入口文件 ────────────────────────────────────
++    // 独立进程形态必须先摸到一个可执行的入口文件，摸不到就没法 spawn。
++    // 进程内形态相反：代码是链进宿主 App 的，磁盘上**不存在**这个文件
++    // （iOS 上也压根不允许 chmod +x 再 exec）。所以这里跳过存在性检查与
++    // 可执行位修正 —— 但仍要读清单，因为 `entry` 里声明了当前平台是否被
++    // 这个包支持，那是唯一能拦住"装了但跑不了"的信号。
++    if launcher.is_none() {
++        if !exe.exists() {
++            logging::log(
++                "Plugin",
++                &format!("插件入口不存在（{}），跳过", exe.display()),
++            );
++            return None;
++        }
++        if let Err(reason) = super::packages::ensure_entry_executable(&exe) {
++            logging::log("Plugin", &format!("插件包「{}」不可用：{reason}", pack.id));
++            return None;
++        }
+     }
+ 
+     let options = HostOptions {
++        pack_id: pack.id.clone(),
++        // 外壳注册了进程内启动器就走进程内（iOS）；没注册就是 `None`，
++        // `new()` 的默认值不变，桌面端行为零改动。
++        launcher: launcher.clone(),
+         cwd: exe.parent().map(std::path::Path::to_path_buf),
+         data_dir: install::plugins_dir().join(&pack.id).display().to_string(),
+         init_timeout: Duration::from_secs(30),
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/lifecycle.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/lifecycle.rs
+index 3a469d6..83c911a 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/lifecycle.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/lifecycle.rs
+@@ -52,14 +52,14 @@ impl Host {
+             self.running.store(false, Ordering::Release);
+             self.fail_pending("插件宿主已关闭");
+         }
+-        if report.status.is_some() {
++        if report.confirmed() {
+             *self.inner.lock().await = None;
+             let _state = self.lifecycle.lock().unwrap_or_else(|error| error.into_inner());
+             run.retired.store(true, Ordering::Release);
+             *self.active.lock().unwrap_or_else(|error| error.into_inner()) = None;
+         }
+-        if (scoped && !clean) || report.status.is_none() {
+-            let message = if report.status.is_some() { "插件辅助程序已退出，但资源清理未确认完成" }
++        if (scoped && !clean) || !report.confirmed() {
++            let message = if report.confirmed() { "插件辅助程序已退出，但资源清理未确认完成" }
+                 else { "插件未确认退出；未把发送终止信号视为关闭" };
+             if let Ok(mut last) = self.last_error.lock() { *last = Some(message.to_string()); }
+             process::event("error", message, run.event_data("plugin.shutdown", self.executable(), Some(&report)));
+@@ -91,7 +91,7 @@ impl Host {
+                 self.fail_pending("插件宿主正在重新启动");
+             }
+             let report = old.reap(Duration::from_millis(100)).await;
+-            if report.status.is_none() {
++            if !report.confirmed() {
+                 let message = "旧插件进程尚未确认退出，未启动新进程";
+                 self.note_failure(message);
+                 return Err(message.to_string());
+@@ -99,31 +99,53 @@ impl Host {
+         }
+         *self.inner.lock().await = None;
+ 
+-        let mut command = tokio::process::Command::new(&self.options.exe);
+-        command.args(&self.options.args)
+-            .stdin(std::process::Stdio::piped())
+-            .stdout(std::process::Stdio::piped())
+-            .stderr(std::process::Stdio::piped())
+-            .kill_on_drop(true);
+-        #[cfg(windows)]
+-        command.creation_flags(0x0800_0000);
+-        if let Some(dir) = &self.options.cwd { command.current_dir(dir); }
+-        let mut child = command.spawn().map_err(|error| {
+-            let message = process::redact(&format!("启动插件进程失败（{}）：{error}", self.executable()));
+-            self.note_failure(&message);
+-            message
+-        })?;
+-        let stdin = child.stdin.take();
+-        let stdout = child.stdout.take();
+-        let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
+-            let _ = process::reap(&mut child, Duration::ZERO).await;
+-            let message = "插件进程没有完整的 stdin/stdout 管道";
+-            self.note_failure(message);
+-            return Err(message.to_string());
++        // ── 两种装载形态 ────────────────────────────────────────
++        // 桌面端 spawn 独立进程；进程内形态直接拿宿主给的管道，一个 fork 都不做。
++        let (stdin, stdout, child, stderr): (
++            Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
++            Box<dyn tokio::io::AsyncRead + Send + Unpin>,
++            Option<tokio::process::Child>,
++            Option<tokio::process::ChildStderr>,
++        ) = match self.launch_in_process() {
++            Ok(Some(transport)) => (transport.writer, transport.reader, None, None),
++            Ok(None) => {
++                let mut command = tokio::process::Command::new(&self.options.exe);
++                command.args(&self.options.args)
++                    .stdin(std::process::Stdio::piped())
++                    .stdout(std::process::Stdio::piped())
++                    .stderr(std::process::Stdio::piped())
++                    .kill_on_drop(true);
++                #[cfg(windows)]
++                command.creation_flags(0x0800_0000);
++                if let Some(dir) = &self.options.cwd { command.current_dir(dir); }
++                let mut child = command.spawn().map_err(|error| {
++                    let message = process::redact(&format!("启动插件进程失败（{}）：{error}", self.executable()));
++                    self.note_failure(&message);
++                    message
++                })?;
++                let stdin = child.stdin.take();
++                let stdout = child.stdout.take();
++                let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
++                    let _ = process::reap(&mut child, Duration::ZERO).await;
++                    let message = "插件进程没有完整的 stdin/stdout 管道";
++                    self.note_failure(message);
++                    return Err(message.to_string());
++                };
++                let stderr = child.stderr.take();
++                (Box::new(stdin), Box::new(stdout), Some(child), stderr)
++            }
++            Err(message) => {
++                // 启动器自己已经失败了：不要再退回子进程路径（iOS 上那条路
++                // 必然也失败，而且错误信息会指向一个不存在的 exe）。
++                self.note_failure(&message);
++                return Err(message);
++            }
+         };
+-        let stderr = child.stderr.take();
+         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+-        let run = Arc::new(ProcessRun::new(generation, child));
++        let run = Arc::new(match child {
++            Some(child) => ProcessRun::new(generation, child),
++            None => ProcessRun::in_process(generation),
++        });
+         *self.inner.lock().await = Some(Inner {
+             stdin: Arc::new(Mutex::new(stdin)), run: run.clone(),
+         });
+@@ -180,7 +202,7 @@ impl Host {
+ 
+     async fn read_loop(
+         self: Arc<Self>,
+-        mut reader: tokio::io::BufReader<tokio::process::ChildStdout>,
++        mut reader: tokio::io::BufReader<Box<dyn tokio::io::AsyncRead + Send + Unpin>>,
+         run: Arc<ProcessRun>,
+         mut stderr_task: tokio::task::JoinHandle<()>,
+     ) {
+@@ -220,6 +242,12 @@ impl Host {
+         self.generation.load(Ordering::Acquire) == run.generation && !run.retired.load(Ordering::Acquire)
+     }
+ 
++    /// 走进程内启动器（若注册了）。`Ok(None)` = 没注册，走子进程老路。
++    fn launch_in_process(&self) -> Result<Option<super::rpc::PluginTransport>, String> {
++        let Some(launcher) = self.options.launcher.as_ref() else { return Ok(None) };
++        launcher.0.launch(&self.options.pack_id, &self.options.data_dir).map(Some)
++    }
++
+     fn executable(&self) -> &str {
+         self.options.exe.file_name().and_then(|name| name.to_str()).unwrap_or("plugin")
+     }
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/mod.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/mod.rs
+index 6a67ab1..dc8bf72 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/mod.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/mod.rs
+@@ -67,15 +67,19 @@ pub use bootstrap::{
+     StoreCallbacks,
+ };
+ pub use install::{
+-    install_zip, list_packs, resolve_ui_file, set_pack_enabled, set_provider_enabled, uninstall,
+-    InstalledPack, PackProviderSummary, PackRegistry, PackSummary, PackUiSummary,
++    install_zip, list_packs, plugins_dir, resolve_ui_file, set_pack_enabled, set_provider_enabled,
++    uninstall, InstalledPack, PackProviderSummary, PackRegistry, PackSummary, PackUiSummary,
+ };
+ pub use registry::{install as install_provider, installed_ids, lookup, lookup_ready, remove, clear};
+ pub use registry::{serves as serves_provider};
+-pub use rpc::{HostOptions, RpcAdapter};
++pub use rpc::{HostOptions, InProcessLauncher, InProcessLauncherHandle, PluginTransport, RpcAdapter};
++/// 注册进程内启动器：iOS 外壳在启动时调一次，之后所有插件包都链进本进程。
++pub use rpc::set_in_process_launcher;
+ pub(crate) use rpc_cache::meta as model_catalog_meta;
+ pub use management::snapshot as management_snapshot;
+ pub(crate) use packages::prepare as prepare_pack;
++/// 随包登记：iOS 侧代码已链进宿主，只需把清单落进注册表（无解包、无可执行位）。
++pub use packages::register_bundled;
+ pub(crate) use compatibility::provider_error as provider_compatibility_error;
+ 
+ /// 当前平台的目标三元组（界面提示「下载哪个平台的包」用）。
+@@ -295,7 +299,11 @@ pub struct Host {
+ 
+ /// 子进程与它的管道。
+ struct Inner {
+-    stdin: Arc<Mutex<tokio::process::ChildStdin>>,
++    /// 写给插件的帧管道。
++    ///
++    /// 桌面端是子进程的 stdin；iOS 侧是内存管道的一端。两者都只是
++    /// `AsyncWrite`，所以这里擦除具体类型。
++    stdin: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
+     run: Arc<process::ProcessRun>,
+ }
+ 
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/packages.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/packages.rs
+index b39a4ca..80a38c4 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/packages.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/packages.rs
+@@ -135,6 +135,58 @@ pub fn prepare(
+     prepared
+ }
+ 
++/// ── 随包安装：登记一个「代码已经链进宿主」的插件包 ──────────────
++///
++/// 桌面端的安装路径是「下 zip → 解包 → 验签 → 摸入口二进制 → chmod +x」，
++/// 这四步在 iOS 上全都不成立：代码是编译期链进宿主 App 的，磁盘上没有
++/// 可执行文件，`chmod +x` 也不会让 AMFI 放行。但注册表（`plugins.json`）
++/// 仍然是必需的 —— 包的启停、逐 provider 的启停、provider 归属判定全都
++/// 从这张表读。
++///
++/// 所以这里只做「登记」这一半：清单照常校验（协议版本、保留 ID、入口
++/// 路径不越界），providers 列表照常落表，但跳过解包与可执行位修正。
++/// 目录由调用方保证存在（随 App 资源一起发），`entry` 只是个占位字符串，
++/// 进程内形态下不会有人去 `spawn` 它。
++pub fn register_bundled(dir: &Path) -> Result<PackSummary, String> {
++    let manifest = install::read_manifest(dir)?;
++    install::validate_manifest(&manifest, proto::PROTOCOL_VERSION)?;
++    let entry = install::entry_for_target(&manifest, &super::host_target())
++        .or_else(|| manifest.entry.values().next().cloned())
++        .unwrap_or_default();
++    let mut registry = PackRegistry::load();
++    let record = InstalledPack {
++        id: manifest.id.clone(),
++        version: manifest.version.clone(),
++        enabled: registry.packs.iter()
++            .find(|pack| pack.id == manifest.id)
++            .map(|pack| pack.enabled)
++            .unwrap_or(true),
++        providers: manifest.providers.iter().map(|provider| {
++            let id = provider.id.0.clone();
++            let enabled = registry.packs.iter()
++                .find(|pack| pack.id == manifest.id)
++                .and_then(|pack| pack.providers.get(&id).copied())
++                .unwrap_or(provider.default_enabled);
++            (id, enabled)
++        }).collect(),
++        entry,
++        // 没有下载物，就没有可校验的摘要；签名同理。界面会显示「未签名」，
++        // 这对随包内置的代码是准确的 —— 它由 App 自身的签名覆盖。
++        sha256: String::new(),
++        signed: false,
++        installed_at: crate::server::logging::now_ms(),
++        manifest_providers: manifest.providers.clone(),
++    };
++    match registry.packs.iter_mut().find(|pack| pack.id == record.id) {
++        Some(slot) => *slot = record,
++        None => registry.packs.push(record),
++    }
++    registry.save()?;
++    let id = manifest.id;
++    install::list_packs().into_iter().find(|pack| pack.id == id)
++        .ok_or_else(|| "登记后读不到注册表条目".to_string())
++}
++
+ impl PreparedPack {
+     pub fn id(&self) -> &str { &self.manifest.id }
+ 
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/process.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/process.rs
+index 069dea3..a05dd5e 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/process.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/process.rs
+@@ -15,10 +15,33 @@ const STDERR_LINE_BYTES: usize = 4096;
+ const STDERR_LINES: usize = 16;
+ const STDERR_LINE_CHARS: usize = 512;
+ 
++/// 进程句柄。
++///
++/// ── 为什么不是 `tokio::process::Child` ──────────────────────
++/// 网关有两种装载形态：桌面端 spawn 一个独立进程（真正的 `Child`），
++/// 而 iOS 禁止 `posix_spawn`，只能把插件链进同一个进程、用一对内存管道
++/// 通信 —— 那里**没有**子进程可等、可杀。所以这里只保留"能等、能杀"
++/// 这个能力，两种形态各自实现。
++pub(super) enum ChildHandle {
++    /// 独立进程形态。
++    Process(tokio::process::Child),
++    /// 进程内形态：没有子进程，退出由宿主关管道表达。
++    InProcess,
++}
++
++impl ChildHandle {
++    fn id(&self) -> Option<u32> {
++        match self {
++            ChildHandle::Process(child) => child.id(),
++            ChildHandle::InProcess => None,
++        }
++    }
++}
++
+ pub(super) struct ProcessRun {
+     pub generation: u64,
+     pub pid: Option<u32>,
+-    child: tokio::sync::Mutex<tokio::process::Child>,
++    child: tokio::sync::Mutex<ChildHandle>,
+     expected_exit: Mutex<Option<Instant>>,
+     pub failed: AtomicBool,
+     pub retired: AtomicBool,
+@@ -42,9 +65,18 @@ pub(super) struct ExitReport {
+     pub status: Option<ExitStatus>,
+     pub forced: bool,
+     pub wait_error: Option<String>,
++    /// 是否已确认退出。
++    ///
++    /// 独立进程形态看 `status`；进程内形态没有退出码，只能靠"通信管道已关闭"
++    /// 判断 —— 那同样是插件真的停了，不能因为它没留下 `waitpid` 结果就
++    /// 一律当成"未确认退出"（那会让重启流程永远拒绝启动新实例）。
++    pub confirmed_exit: bool,
+ }
+ 
+ impl ExitReport {
++    /// 已确认退出（有退出码，或进程内形态的管道已关闭）。
++    pub fn confirmed(&self) -> bool { self.status.is_some() || self.confirmed_exit }
++
+     pub fn description(&self) -> String {
+         let mut text = match self.status {
+             Some(status) => {
+@@ -74,11 +106,28 @@ impl ExitReport {
+ }
+ 
+ impl ProcessRun {
++    /// 进程内形态的运行记录：没有子进程，退出只有"宿主关管道"一种方式。
++    pub fn in_process(generation: u64) -> Self {
++        Self {
++            generation,
++            pid: None,
++            child: tokio::sync::Mutex::new(ChildHandle::InProcess),
++            expected_exit: Mutex::new(None),
++            failed: AtomicBool::new(false),
++            retired: AtomicBool::new(false),
++            failure: Mutex::new(None),
++            exit_report: Mutex::new(None),
++            started: Instant::now(),
++            ended: Mutex::new(None),
++            diagnostic: Mutex::new(Diagnostic::default()),
++        }
++    }
++
+     pub fn new(generation: u64, child: tokio::process::Child) -> Self {
+         Self {
+             generation,
+             pid: child.id(),
+-            child: tokio::sync::Mutex::new(child),
++            child: tokio::sync::Mutex::new(ChildHandle::Process(child)),
+             expected_exit: Mutex::new(None),
+             failed: AtomicBool::new(false),
+             retired: AtomicBool::new(false),
+@@ -130,7 +179,22 @@ impl ProcessRun {
+         if let Some(report) = self.exit_report.lock().ok().and_then(|report| report.clone()) {
+             if report.status.is_some() { return report; }
+         }
+-        let report = reap(&mut child, grace).await;
++        let report = match &mut *child {
++            ChildHandle::Process(child) => reap(child, grace).await,
++            // 进程内形态没有退出码可等：退出只体现为读循环收尾
++            // （`note_channel_closed` 落下时间戳）。等它，等不到就是真的没停。
++            ChildHandle::InProcess => {
++                let deadline = Instant::now() + grace;
++                while self.ended.lock().ok().is_none_or(|ended| ended.is_none()) {
++                    if Instant::now() >= deadline { break; }
++                    tokio::time::sleep(Duration::from_millis(10)).await;
++                }
++                ExitReport {
++                    confirmed_exit: self.ended.lock().ok().is_some_and(|ended| ended.is_some()),
++                    ..ExitReport::default()
++                }
++            }
++        };
+         if let Ok(mut saved) = self.exit_report.lock() { *saved = Some(report.clone()); }
+         report
+     }
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
+index 3e2ded8..202a654 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
+@@ -78,6 +78,82 @@ pub struct HostOptions {
+     /// 回调型网页登录的 `redirect_uri` 要指向网关自己的 loopback 地址，
+     /// 而那是**宿主**才知道的事实（见 `HostEnv.loopback_port`）。
+     pub loopback_port: u16,
++    /// 插件包 ID（进程内启动器要按它选实现；独立进程形态用不上）。
++    pub pack_id: String,
++    /// 装载形态覆盖。
++    ///
++    /// `None` = 照常 spawn `exe`（桌面端）。`Some` = 由宿主给出通信管道，
++    /// 不启动任何子进程 —— iOS 禁止 `posix_spawn`，插件必须链进同一进程。
++    /// 协议层完全一致：仍然是换行分隔的 JSON 帧，仍然是 `INIT` 握手。
++    pub launcher: Option<InProcessLauncherHandle>,
++}
++
++/// 进程内形态的启动器。
++///
++/// ── 为什么是"每次调用给一对新管道"而不是"预先给一对" ──────
++/// 管道是一次性的：插件实例退出、读端 EOF，那一对就废了。而网关会重启
++/// 插件（崩溃恢复、包切换、设置变更）。预先塞一对进去，第二次启动就
++/// 只能拿到已经关掉的管道 —— 表现为"插件一起来就断线"。
++///
++/// 网关不认识插件实现（那是 AGPL 的另一个仓库，不能被 `agent2api-server`
++/// 链接进来），所以这里只留一个 trait：iOS 外壳在启动时注册实现，
++/// 桌面端不注册，走 `Command::new` 老路。
++pub trait InProcessLauncher: Send + Sync {
++    /// 起一个插件实例，返回网关侧要用的那两端。
++    ///
++    /// 实现方负责把插件主循环跑在自己的运行时里（通常 `tokio::spawn`），
++    /// 并在管道另一端调用 `agent2api_providers` 的 `serve_transport`。
++    fn launch(&self, pack_id: &str, data_dir: &str) -> Result<PluginTransport, String>;
++}
++
++/// 外壳注册进来的启动器（全局一份）。
++///
++/// ── 为什么是全局而不是 `HostOptions` 的必填字段 ────────────
++/// `HostOptions` 由 `bootstrap` 逐个包构造，而启动器是**整机一个**的：
++/// 同一个进程里所有包都由同一份链接进来的实现跑。放在全局，外壳在
++/// 启动时注册一次，`bootstrap` 每个包都取同一个句柄。
++static LAUNCHER: std::sync::RwLock<Option<InProcessLauncherHandle>> =
++    std::sync::RwLock::new(None);
++
++/// 注册进程内启动器（iOS 外壳在 `main` 里调；桌面端不调）。
++///
++/// 调用之后所有插件包都改为进程内装载，不再 spawn 任何子进程。
++/// 重复注册会覆盖（方便外壳在配置变更后换实现）。
++pub fn set_in_process_launcher(launcher: std::sync::Arc<dyn InProcessLauncher>) {
++    if let Ok(mut slot) = LAUNCHER.write() {
++        *slot = Some(InProcessLauncherHandle(launcher));
++    }
++}
++
++/// 取当前注册的启动器（没注册 = `None` = 走子进程）。
++pub(super) fn in_process_launcher() -> Option<InProcessLauncherHandle> {
++    LAUNCHER.read().ok().and_then(|slot| slot.clone())
++}
++
++/// `Option<Arc<dyn InProcessLauncher>>` 的包装（要 `Clone` + `Debug`）。
++#[derive(Clone)]
++pub struct InProcessLauncherHandle(pub std::sync::Arc<dyn InProcessLauncher>);
++
++impl std::fmt::Debug for InProcessLauncherHandle {
++    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        formatter.write_str("InProcessLauncher")
++    }
++}
++
++/// 网关侧要用的管道两端（由启动器给出，或由子进程管道包出来）。
++pub struct PluginTransport {
++    /// 网关 → 插件。
++    pub writer: Box<dyn tokio::io::AsyncWrite + Send + Unpin>,
++    /// 插件 → 网关。
++    pub reader: Box<dyn tokio::io::AsyncRead + Send + Unpin>,
++}
++
++// 管道本身没法打印（擦除成 trait object 了），但它出现在 `HostOptions` 里，
++// 而那个结构要 `Debug` 打日志。给出一个只说明"有没有"的实现即可。
++impl std::fmt::Debug for PluginTransport {
++    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        formatter.write_str("PluginTransport { .. }")
++    }
+ }
+ 
+ impl HostOptions {
+@@ -94,6 +170,8 @@ impl HostOptions {
+             debug_traffic: false,
+             init_timeout: Duration::from_secs(60),
+             loopback_port: 0,
++            pack_id: String::new(),
++            launcher: None,
+         }
+     }
+ }
