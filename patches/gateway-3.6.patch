@@ -454,7 +454,7 @@ index 4c7a4e3..22cabc7 100644
              "accountStateBytes": 2 * 1024 * 1024, "conversationTtlMs": 86_400_000,
              "publicImageBytes": resource_fetch::MAX_IMAGE_BYTES, "publicDownloadBytes": resource_fetch::MAX_TOTAL_BYTES,
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
-index 4e4ea90..01db7c2 100644
+index 4e4ea90..06af2d8 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
 @@ -2,6 +2,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
@@ -481,7 +481,18 @@ index 4e4ea90..01db7c2 100644
  pub fn sample() -> Resources {
      static MONITOR: OnceLock<Mutex<Monitor>> = OnceLock::new();
      static LAST: OnceLock<RwLock<Resources>> = OnceLock::new();
-@@ -180,3 +183,101 @@ fn read_memory_stat_sum(path: &str, keys: &[&str]) -> u64 {
+@@ -75,7 +78,9 @@ fn platform_available_memory(system: &System, total_bytes: u64) -> u64 {
+     macos_available_memory(total_bytes).unwrap_or_else(|| system.available_memory())
+ }
+ 
+-#[cfg(not(target_os = "macos"))]
++// iOS 走下面单独的 sample()，不用这条路径 —— 但它引用了 sysinfo 的 `System`，
++// 而 iOS 上 sysinfo 已经不在依赖树里，所以必须一起排除。
++#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+ fn platform_available_memory(system: &System, _total_bytes: u64) -> u64 {
+     system.available_memory()
+ }
+@@ -180,3 +185,101 @@ fn read_memory_stat_sum(path: &str, keys: &[&str]) -> u64 {
          } else { sum }
      })
  }
