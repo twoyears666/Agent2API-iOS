@@ -1,24 +1,26 @@
 [package]
 name = "agent2api-ios-host"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 license = "AGPL-3.0-only"
-description = "把 Agent2API 网关与插件包链进同一个 iOS 进程，并通过 C ABI 供 Swift 调用"
+description = "把 Agent2API 网关链进 iOS 进程，并通过 C ABI 供 Swift 调用"
 
-# 这个 crate 只存在于 iOS 侧：桌面端网关是独立进程、插件是子进程；
-# iOS 禁止 exec 未签名二进制，两者都必须链进宿主 App 的同一份二进制里。
+# ── 与 0.1.0（基于 3.4.2）的区别 ───────────────────────────
+# 3.6 的插件体系改成 wasm 优先：`wasm32-unknown-unknown` 的包平台无关，
+# 不再需要「把插件包按平台编一份、链进来、用内存管道冒充 stdin/stdout」。
+# 上游也把 `InProcessLauncher` 那套抽象整个删掉了。
+# 所以这一版**不再链接 agent2api-providers**，只做三件事：
+#   1. 把配置目录指到沙盒；
+#   2. 按外壳探测的结果选 wasm 后端（pulley 解释器 / cranelift JIT）；
+#   3. 起本地 HTTP 服务。
 [lib]
 name = "agent2api_ios_host"
-# staticlib：给 Xcode 链（iOS 不允许 dlopen 动态库）
-# cdylib + rlib：本机（macOS）跑单测与冒烟用
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [workspace]
 
 [dependencies]
-agent2api-server = { path = "../gateway/desktop-tauri/src-tauri/server" }
-agent2api-providers = { path = "../providers-pack/crates/providers" }
-agent2api-provider-protocol = { path = "../providers-pack/crates/provider-protocol" }
+agent2api-server = { path = "../gateway-3.6/desktop-tauri/src-tauri/server" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }

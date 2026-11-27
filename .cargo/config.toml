@@ -1,11 +1,3 @@
-# 网关的 Cargo.toml 用 git tag 依赖三个插件 crate；这里全部覆盖成本地路径。
-# 必须三个都覆盖：只覆盖一部分会让网关与插件包各自链接到**不同的**
-# `Transport` / `InProcessLauncher` 类型，trait 身份对不上，编译期就会报
-# 「expected InProcessLauncher, found InProcessLauncher」这种看似荒谬的错误。
-[patch."https://github.com/ProvidersPlugin/Agent2Providers"]
-agent2api-provider-protocol = { path = "../providers-pack/crates/provider-protocol" }
-agent2api-provider-sdk = { path = "../providers-pack/crates/provider-sdk" }
-agent2api-providers = { path = "../providers-pack/crates/providers" }
-
+# 让 cargo 直接调 git 命令行：这台机器上内置 libgit2 抓 GitHub 偶尔失败。
 [net]
 git-fetch-with-cli = true

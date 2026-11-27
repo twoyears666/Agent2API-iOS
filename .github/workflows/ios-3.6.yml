@@ -1,0 +1,74 @@
+name: ios-3.6
+
+# 3.6.0-beta.1 上的 iOS 宿主验证。
+#
+# 与 3.4.2 那套（build-ios.yml）的区别：不再链接 native 插件包 ——
+# 3.6 的插件是 wasm，平台无关，iOS 只需要把网关跑起来。
+
+on:
+  push:
+    branches: [feat/ios-3.6]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  GATEWAY_SHA: 07a48a5f2bc8014683779ea9c339ca617af57098
+
+jobs:
+  verify:
+    name: 静态库 + 冒烟（双后端）
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: 取 3.6.0-beta.1 并打补丁
+        working-directory: ${{ github.workspace }}
+        run: |
+          git init -q gateway-3.6
+          git -C gateway-3.6 remote add origin https://github.com/aimod-cc/Agent2API.git
+          git -C gateway-3.6 fetch -q --depth 1 origin "$GATEWAY_SHA"
+          git -C gateway-3.6 checkout -q --force FETCH_HEAD
+          git -C gateway-3.6 apply --3way "$PWD/repo/patches/gateway-3.6.patch"
+          git -C gateway-3.6 diff --stat | tail -5
+
+      - name: 装 Rust 工具链
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-ios
+          rustc --version && xcodebuild -version
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            repo/target
+          key: ios36-${{ runner.os }}-${{ hashFiles('repo/patches/gateway-3.6.patch') }}
+          restore-keys: ios36-${{ runner.os }}-
+
+      - name: 编译 iOS 静态库
+        working-directory: ${{ github.workspace }}/repo
+        run: cargo build --release --target aarch64-apple-ios
+
+      - name: 冒烟 · 默认后端（cranelift）
+        working-directory: ${{ github.workspace }}/repo
+        run: cargo run --release --bin smoke
+
+      - name: 冒烟 · 解释器后端（pulley）
+        working-directory: ${{ github.workspace }}/repo
+        run: cargo run --release --bin smoke -- pulley
+
+      - name: 收集产物
+        run: |
+          mkdir -p out/lib out/include
+          cp repo/target/aarch64-apple-ios/release/libagent2api_ios_host.a out/lib/
+          cp repo/app/agent2api_ios.h out/include/
+          ls -lh out/lib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-ios36-staticlib
+          path: out/
