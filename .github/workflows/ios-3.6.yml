@@ -50,11 +50,10 @@ jobs:
           cp -R "$SRC" vendor/rquickjs-sys
           cp vendor/rquickjs-sys/src/bindings/aarch64-apple-darwin.rs \
              vendor/rquickjs-sys/src/bindings/aarch64-apple-ios.rs
-          cat >> gateway-3.6/desktop-tauri/src-tauri/Cargo.toml <<'TOML'
-
-[patch.crates-io]
-rquickjs-sys = { path = "../../../vendor/rquickjs-sys" }
-TOML
+          # 用 printf 而不是 heredoc：heredoc 的内容必须缩进才能留在 YAML
+          # 块标量里，而 Cargo.toml 的 [patch] 段又不能缩进 —— 两难。
+          printf '\n[patch.crates-io]\nrquickjs-sys = { path = "../../../vendor/rquickjs-sys" }\n' \
+            >> gateway-3.6/desktop-tauri/src-tauri/Cargo.toml
           echo "已补 ios 绑定："; ls -la vendor/rquickjs-sys/src/bindings/aarch64-apple-ios.rs
 
       - name: 缓存 cargo
