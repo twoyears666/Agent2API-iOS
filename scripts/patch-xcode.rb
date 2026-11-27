@@ -48,13 +48,12 @@ if File.exist?(header) && group.files.none? { |f| f.display_name == 'agent2api_i
   puts "[patch] + agent2api_ios.h (#{ref.display_name})"
 end
 
-# ── 静态库：进 Frameworks build phase ──────────────────────
-lib_name = File.basename(lib_path)
-unless target.frameworks_build_phase.files.any? { |f| f.display_name == lib_name }
-  ref = project.main_group.new_reference(lib_path)
-  target.frameworks_build_phase.add_file_reference(ref)
-  puts "[patch] + #{lib_name} (链接)"
-end
+# ── 静态库：**不进** frameworks phase ──────────────────────
+# 把 .a 加进 "Link Binary With Libraries" 时，Xcode 传给 ld 的是
+# `-lagent2api_ios_host`，而库在 DerivedData 之外的绝对路径上，又没有
+# `LIBRARY_SEARCH_PATHS` —— 链接期直接 `ld: library not found`。
+# 所以改成把绝对路径写进 OTHER_LDFLAGS（见下面），ld 会按路径直接读。
+puts "[patch] 静态库走 OTHER_LDFLAGS: #{lib_path}"
 
 # ── 插件包目录：作为**文件夹引用**进 Copy Bundle Resources ──
 # 必须是 folder reference（蓝色文件夹），否则 Xcode 会把 pack.json 与
@@ -72,12 +71,18 @@ target.build_configurations.each do |config|
 
   settings['SWIFT_OBJC_BRIDGING_HEADER'] = 'App/App-Bridging-Header.h'
 
-  # Rust 静态库要的系统库：
-  #   -lz   bundled SQLite（rusqlite 的 libsqlite3-sys）压/解压用
-  #   -lc++ ring 的汇编与部分 C++ 胶水
+  # Rust 静态库要的系统库与链接参数：
+  #   <绝对路径 .a>  直接按路径链接（见上面的说明）
+  #   -lz            bundled SQLite（rusqlite 的 libsqlite3-sys）压/解压用
+  #   -lc++          ring 的汇编胶水
+  #   -framework Security            getrandom 取随机数用 SecRandomCopyBytes
+  #   -framework SystemConfiguration 出网栈探测系统代理配置
+  #   -framework CoreFoundation      CF 系列基础类型
   ld = settings['OTHER_LDFLAGS'] || '$(inherited)'
   ld = [ld].flatten.join(' ')
-  ld += ' -lz -lc++' unless ld.include?('-lz')
+  unless ld.include?('agent2api_ios_host')
+    ld += %( "#{lib_path}" -lz -lc++ -framework Security -framework SystemConfiguration -framework CoreFoundation)
+  end
   settings['OTHER_LDFLAGS'] = ld
 
   # 静态库里的 #[no_mangle] 符号靠 Swift 的引用被拉进来；开死代码剥离
