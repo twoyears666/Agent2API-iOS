@@ -167,15 +167,23 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           APP=gateway/desktop-tauri/mobile/ios/App/App
-          # ① Web 产物：Capacitor 的 webDir 就是 android-www，等价于 `cap copy ios`
-          rm -rf "$APP/public"
-          cp -R angent2api-ios/artifacts/web "$APP/public"
-          # ② Swift 桥 + 头文件
+          MOBILE=gateway/desktop-tauri/mobile
+          # ① Web 产物就位（cap copy 的输入是 webDir = android-www）
+          rm -rf "$MOBILE/android-www"
+          cp -R angent2api-ios/artifacts/web "$MOBILE/android-www"
+          # ② 走官方 `cap copy ios`，不要手工 cp 到 public/：
+          #    它除了拷资源，还会生成 config.xml 与 capacitor.config.json ——
+          #    这两份在 target 的 Resources 里被显式引用，缺一个就是
+          #    `error: lstat(.../config.xml): No such file or directory` + 退出码 65。
+          #    用 copy 而不是 sync：sync 会去动原生依赖（pod/SPM resolve），
+          #    而 CapApp-SPM 是入库的、这里没有插件变更。
+          ( cd "$MOBILE" && npx cap copy ios )
+          # ③ Swift 桥 + 头文件
           cp angent2api-ios/app/GatewayBridge.swift "$APP/"
           cp angent2api-ios/app/GatewayViewController.swift "$APP/"
           cp angent2api-ios/app/agent2api_ios.h "$APP/"
           cp angent2api-ios/app/App-Bridging-Header.h "$APP/"
-          # ③ 插件包资源（代码已在静态库里，这里只需要清单与界面）
+          # ④ 插件包资源（代码已在静态库里，这里只需要清单与界面）
           rm -rf "$APP/pack" && mkdir -p "$APP/pack"
           cp providers-pack/pack.json "$APP/pack/"
           cp -R providers-pack/ui "$APP/pack/ui"
