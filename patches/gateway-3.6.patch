@@ -1,5 +1,5 @@
 diff --git a/desktop-tauri/src-tauri/server/Cargo.toml b/desktop-tauri/src-tauri/server/Cargo.toml
-index 2450677..6658b35 100644
+index 2450677..f1ac2cc 100644
 --- a/desktop-tauri/src-tauri/server/Cargo.toml
 +++ b/desktop-tauri/src-tauri/server/Cargo.toml
 @@ -71,7 +71,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
@@ -16,6 +16,20 @@ index 2450677..6658b35 100644
  sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
  # Qoder 国际版签到的 UMID 组件安装（providers/qoder/risk.rs）：官方 qodercli
  # npm 包是 .tgz（gzip + tar），解出内嵌的 runtime-info 二进制。flate2 已在
+@@ -117,7 +122,12 @@ hmac = "0.12"
+ chrono = "0.4"
+ chrono-tz = "0.10"
+ croner = "5.0"
+-rquickjs = { version = "0.14", features = ["futures"] }
++# `bindgen`：rquickjs-sys 只为少数平台预生成了 FFI 绑定，iOS 不在其中
++# （`couldn't find file .../bindings/aarch64-apple-ios.rs`）。开了 bindgen 就
++# 在构建期用 libclang 现场生成 —— Xcode 自带 libclang，macOS runner 上可用。
++# 桌面端用不到这个 feature，但它只是让绑定从「预生成」变成「现生成」，
++# 对产物没有行为差异。
++rquickjs = { version = "0.14", features = ["futures", "bindgen"] }
+ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+ futures = "0.3"
+ tokio-stream = "0.1"
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 index 1485e99..3afae4a 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
