@@ -259,6 +259,32 @@ index 51dddf0..5933a1c 100644
  }
  
  /** 请求用的基地址；没有可用服务器时返回空串（调用方应先进配置页） */
+diff --git a/desktop-tauri/mobile/src/pages/DocsPage.tsx b/desktop-tauri/mobile/src/pages/DocsPage.tsx
+index 34e69d6..80e68bf 100644
+--- a/desktop-tauri/mobile/src/pages/DocsPage.tsx
++++ b/desktop-tauri/mobile/src/pages/DocsPage.tsx
+@@ -27,7 +27,7 @@ function ApiAddresses({ origin }: { origin: string }) {
+             <code className='mt-1 block break-all font-mono text-[11.3px] leading-relaxed text-subtle'>{url}</code>
+             <div className='mt-1 text-[11px] leading-relaxed text-muted-foreground'>{item.note}</div>
+           </div>
+-          <Button size='icon-touch' variant='ghost' type='button' className='shrink-0 text-primary'
++          <Button size='icon-touch' variant='ghost' type='button' className='shrink-0 text-primary-fg'
+             onClick={() => void copyWithToast(url, item.name)} aria-label={t('复制地址')}>
+             <Icon name='copy' style={{ width: 16, height: 16 }} />
+           </Button>
+diff --git a/desktop-tauri/mobile/src/pages/KeysPage.tsx b/desktop-tauri/mobile/src/pages/KeysPage.tsx
+index 7950893..e858c00 100644
+--- a/desktop-tauri/mobile/src/pages/KeysPage.tsx
++++ b/desktop-tauri/mobile/src/pages/KeysPage.tsx
+@@ -92,7 +92,7 @@ export function KeysPage() {
+         >
+           <div style={{ fontSize: 12.5, lineHeight: 1.6, color: 'var(--m-text-2)' }}>
+             {t('客户端请求带上 ')}
+-            <span className='m-mono' style={{ fontSize: 11.5, color: 'var(--m-primary)' }}>
++            <span className='m-mono' style={{ fontSize: 11.5, color: 'var(--ui-primary-fg)' }}>
+               Authorization: Bearer &lt;Key&gt;
+             </span>
+             {t('；当前必须带 Key。')}
 diff --git a/desktop-tauri/mobile/src/pages/LoginPage.tsx b/desktop-tauri/mobile/src/pages/LoginPage.tsx
 index be77dd1..1dcba71 100644
 --- a/desktop-tauri/mobile/src/pages/LoginPage.tsx
@@ -672,8 +698,21 @@ index 3637108..eb11f0f 100644
        {/* 网关状态 */}
        <div className='m-section' style={packaged ? undefined : { marginTop: 0 }}>
          <Card className='m-card'>
+diff --git a/desktop-tauri/mobile/src/pages/ToolsPage.tsx b/desktop-tauri/mobile/src/pages/ToolsPage.tsx
+index e33e638..3403721 100644
+--- a/desktop-tauri/mobile/src/pages/ToolsPage.tsx
++++ b/desktop-tauri/mobile/src/pages/ToolsPage.tsx
+@@ -187,7 +187,7 @@ export function ToolsPage() {
+           <Button size='sm' variant='link' type='button' className='m-link px-0' onClick={() => setSelectionOpen(true)}>{t('提供商选择')}</Button>
+         </div>
+         <Card className='m-card m-card-pad'>
+-          <div style={{ fontSize: 12, color: searchReady ? 'var(--m-ok)' : 'var(--m-warn)', marginBottom: 8 }}>
++          <div style={{ fontSize: 12, color: searchReady ? 'var(--ui-success-ink)' : 'var(--ui-warning-ink)', marginBottom: 8 }}>
+             {searchReady
+               ? (missingProviders.length
+                 ? t('批量网页搜索可用：将使用 {ready}，未配置的 {missing} 会自动跳过。', { ready: readyNames, missing: missingNames })
 diff --git a/desktop-tauri/mobile/src/styles/mobile.css b/desktop-tauri/mobile/src/styles/mobile.css
-index 2349b92..256d922 100644
+index 2349b92..ef8cdd2 100644
 --- a/desktop-tauri/mobile/src/styles/mobile.css
 +++ b/desktop-tauri/mobile/src/styles/mobile.css
 @@ -72,7 +72,27 @@ body {
@@ -722,7 +761,7 @@ index 2349b92..256d922 100644
  .m-scroll {
    flex: 1;
    min-height: 0;
-@@ -291,3 +321,113 @@ body {
+@@ -291,3 +321,138 @@ body {
  
  /* 指示器定位基准：原 .m-page 没有 position 声明，这里补一条，不覆盖任何规则 */
  .m-page { position: relative; }
@@ -764,7 +803,9 @@ index 2349b92..256d922 100644
 +}
 +.m-nav .m-tab[aria-current='page'] {
 +  background: var(--m-primary-soft);
-+  color: var(--m-primary);
++  /* 用 primary-fg（当文字用的主色）而不是 primary（填充色）：
++     后者在浅色主题下只有 3.5 的对比度，11px 的小字读不动 */
++  color: var(--ui-primary-fg);
 +}
 +
 +/*
@@ -836,6 +877,29 @@ index 2349b92..256d922 100644
 +    bottom: calc(12px + var(--m-safe-b));
 +  }
 +}
++
++/*
++ * 文档侧栏的导航项。
++ *
++ * `NavItem` 用的是 `text-sidebar-foreground` —— 桌面端的侧栏是深色，
++ * 那个令牌在浅色主题下就是**白字**。而手机端的文档侧栏是浅灰底
++ * （`--ui-surface-2`），白字压上去对比度只有 1.14，等于看不见。
++ * 这里把它拉回正文色；选中态仍用主色的「文字档」。
++ */
++/*
++ * 白字挂在**子元素**上（NavItem 内部那个 button 自己带
++ * `text-sidebar-foreground`），只给容器改色会被它盖掉 —— 所以连子元素
++ * 一起改。这是「令牌用错了层」的典型：桌面侧栏是深底、那个令牌是白字，
++ * 手机端文档侧栏是浅底。
++ */
++.docs-sidebar .docs-nav-item,
++.docs-sidebar .docs-nav-item button,
++.docs-sidebar .docs-nav-item span,
++.docs-sidebar .docs-nav-item svg { color: var(--m-text); }
++.docs-sidebar .docs-nav-item[aria-current='page'],
++.docs-sidebar .docs-nav-item[data-active='true'],
++.docs-sidebar .docs-nav-item[aria-current='page'] button,
++.docs-sidebar .docs-nav-item[data-active='true'] button { color: var(--ui-primary-fg); }
 diff --git a/desktop-tauri/src-tauri/Cargo.lock b/desktop-tauri/src-tauri/Cargo.lock
 index 1a9df65..2e88b3c 100644
 --- a/desktop-tauri/src-tauri/Cargo.lock
@@ -1241,7 +1305,7 @@ index 069dea3..a05dd5e 100644
          report
      }
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
-index 3e2ded8..202a654 100644
+index 3e2ded8..cf7541b 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 @@ -78,6 +78,82 @@ pub struct HostOptions {
@@ -1336,6 +1400,96 @@ index 3e2ded8..202a654 100644
          }
      }
  }
+@@ -118,6 +196,20 @@ pub(super) fn target_triple() -> String {
+         // Windows 的 GNU ABI 我们也发（CI 只出 msvc 包，但保留分支让将来可加）
+         "windows" => format!("{arch}-pc-windows-msvc"),
+         "macos" => format!("{arch}-apple-darwin"),
++        // ── iOS 走 Darwin 三元组，不是 linux ────────────────────────
++        // 这个函数原来只认桌面三个平台，`_` 兜底成 linux —— iOS 上于是
++        // 显示成 `aarch64-unknown-linux-gnu`，纯属「没处理」而不是选错了。
++        //
++        // 为什么归到 apple-darwin 而不是自造一个 `apple-ios`：
++        //   · 插件包里**没有** iOS 专用构建。进程内装载跑的就是同一份
++        //     Darwin 代码路径（iOS 与 macOS 同属 Darwin，系统调用与
++        //     Security/SystemConfiguration 这些框架完全一致）；
++        //   · 更新检查、Release 资产名、入口查找都按这个三元组对齐，
++        //     自造 `apple-ios` 会让它们全部找不到东西（表现为「永远没有
++        //     更新」而不是报错，更难查）；
++        //   · 真要区分设备，用 `system_info::os()`（iOS 上就是 "ios"）
++        //     与 `os_version()`（机型 + 系统版本），不必污染插件 ABI。
++        "ios" => format!("{arch}-apple-darwin"),
+         // Linux / 其它一律按 gnu ABI：与 `pack.mjs` 的默认分支一致
+         _ => format!("{arch}-unknown-linux-gnu"),
+     }
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/system_info.rs b/desktop-tauri/src-tauri/server/src/server/core/system_info.rs
+index f820d27..46c258b 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/system_info.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/system_info.rs
+@@ -156,7 +156,26 @@ pub fn os_version() -> String {
+     {
+         macos_version()
+     }
+-    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
++    // iOS：系统里没有 `sw_vers`/`uname` 可用，机型与版本由宿主 App 在启动时
++    // 通过环境变量带进来（见 ios/app/GatewayBridge.swift 的 setenv）。
++    // 拿不到时返回空串，界面显示「—」，不编造。
++    #[cfg(target_os = "ios")]
++    {
++        let model = std::env::var("AGENT2API_DEVICE_MODEL").unwrap_or_default();
++        let version = std::env::var("AGENT2API_OS_VERSION").unwrap_or_default();
++        match (model.trim().is_empty(), version.trim().is_empty()) {
++            (true, true) => String::new(),
++            (false, true) => model.trim().to_string(),
++            (true, false) => version.trim().to_string(),
++            (false, false) => format!("{} · {}", model.trim(), version.trim()),
++        }
++    }
++    #[cfg(not(any(
++        windows,
++        target_os = "linux",
++        target_os = "macos",
++        target_os = "ios"
++    )))]
+     {
+         String::new()
+     }
+diff --git a/desktop-tauri/ui-kit/src/badge.tsx b/desktop-tauri/ui-kit/src/badge.tsx
+index 94a8752..b6cd591 100644
+--- a/desktop-tauri/ui-kit/src/badge.tsx
++++ b/desktop-tauri/ui-kit/src/badge.tsx
+@@ -27,14 +27,14 @@ const badgeVariants = cva(
+       variant: {
+         default: 'border-transparent bg-primary text-primary-foreground',
+         secondary: 'border-transparent bg-secondary text-secondary-foreground',
+-        destructive: 'border-destructive-bd bg-destructive-soft text-destructive',
++        destructive: 'border-destructive-bd bg-destructive-soft text-destructive-ink',
+         outline: 'border-control-border bg-control text-subtle',
+         ghost: 'border-transparent bg-transparent text-muted-foreground',
+-        link: 'border-transparent bg-transparent text-primary underline-offset-4 hover:underline',
++        link: 'border-transparent bg-transparent text-primary-fg underline-offset-4 hover:underline',
+         /* 以下为项目扩展档：状态与版本语义色 */
+-        success: 'border-success-bd bg-success-soft text-success',
+-        warning: 'border-warning-bd bg-warning-soft text-warning',
+-        info: 'border-info-bd bg-info-soft text-info',
++        success: 'border-success-bd bg-success-soft text-success-ink',
++        warning: 'border-warning-bd bg-warning-soft text-warning-ink',
++        info: 'border-info-bd bg-info-soft text-info-ink',
+         brand: 'border-primary-bd bg-primary-soft text-primary-fg',
+         cn: 'border-cn-bd bg-cn-soft text-cn',
+         intl: 'border-intl-bd bg-intl-soft text-intl',
+diff --git a/desktop-tauri/ui-kit/src/button.tsx b/desktop-tauri/ui-kit/src/button.tsx
+index 4617743..c755581 100644
+--- a/desktop-tauri/ui-kit/src/button.tsx
++++ b/desktop-tauri/ui-kit/src/button.tsx
+@@ -53,7 +53,7 @@ const buttonVariants = cva(
+          */
+         dashed:
+           'border-dashed border-border-strong bg-transparent text-muted-foreground shadow-none hover:border-primary hover:text-primary-fg',
+-        link: 'border-transparent bg-transparent text-primary shadow-none underline-offset-4 hover:underline',
++        link: 'border-transparent bg-transparent text-primary-fg shadow-none underline-offset-4 hover:underline',
+       },
+       size: {
+         default: 'h-[30px] rounded-md px-3 text-[12.5px]',
 diff --git a/desktop-tauri/ui-kit/src/feedback.tsx b/desktop-tauri/ui-kit/src/feedback.tsx
 index 93e9f16..b1b1f26 100644
 --- a/desktop-tauri/ui-kit/src/feedback.tsx
@@ -1349,14 +1503,90 @@ index 93e9f16..b1b1f26 100644
      'rounded-md border px-3 py-2.5 text-[12.5px] leading-relaxed',
      variant === 'default' && 'border-border bg-surface-2 text-subtle',
      variant === 'destructive' && 'border-destructive-bd bg-destructive-soft text-destructive',
+diff --git a/desktop-tauri/ui-kit/src/multi-select.tsx b/desktop-tauri/ui-kit/src/multi-select.tsx
+index 371761e..f943f92 100644
+--- a/desktop-tauri/ui-kit/src/multi-select.tsx
++++ b/desktop-tauri/ui-kit/src/multi-select.tsx
+@@ -190,7 +190,7 @@ function MultiSelect<Value extends string = string>({
+                     'data-disabled:pointer-events-none data-disabled:text-muted-foreground'
+                   )}
+                 >
+-                  <ComboboxPrimitive.ItemIndicator className='col-start-1 flex text-primary'>
++                  <ComboboxPrimitive.ItemIndicator className='col-start-1 flex text-primary-fg'>
+                     <svg viewBox='0 0 12 12' className='size-3' aria-hidden='true'>
+                       <path
+                         d='M2.5 6.2 4.8 8.5 9.5 3.8'
+diff --git a/desktop-tauri/ui-kit/src/select.tsx b/desktop-tauri/ui-kit/src/select.tsx
+index 2e1c75e..c94ca70 100644
+--- a/desktop-tauri/ui-kit/src/select.tsx
++++ b/desktop-tauri/ui-kit/src/select.tsx
+@@ -125,7 +125,7 @@ function SelectItem({ className, children, ...props }: SelectItemProps) {
+       {...props}
+     >
+       <BaseSelect.ItemText className='min-w-0 flex-1 truncate'>{children}</BaseSelect.ItemText>
+-      <BaseSelect.ItemIndicator className='flex flex-none text-primary'>
++      <BaseSelect.ItemIndicator className='flex flex-none text-primary-fg'>
+         <svg viewBox='0 0 12 12' className='size-3' aria-hidden='true'>
+           <path d='M2.5 6.2 4.8 8.5 9.5 3.8' stroke='currentColor' strokeWidth='1.8' fill='none' strokeLinecap='round' strokeLinejoin='round' />
+         </svg>
 diff --git a/desktop-tauri/ui-kit/styles/theme.css b/desktop-tauri/ui-kit/styles/theme.css
-index 49d0fba..a578fe2 100644
+index 49d0fba..84b91af 100644
 --- a/desktop-tauri/ui-kit/styles/theme.css
 +++ b/desktop-tauri/ui-kit/styles/theme.css
-@@ -479,3 +479,25 @@
+@@ -73,6 +73,10 @@
+   --color-primary-on: var(--ui-primary-on);
+   /* 语义色的柔底 / 描边（-soft 是「语义色 × 白」的实底，不是 alpha 叠加） */
+   --color-destructive-soft: var(--ui-destructive-soft);
++  --color-destructive-ink: var(--ui-destructive-ink);
++  --color-warning-ink: var(--ui-warning-ink);
++  --color-success-ink: var(--ui-success-ink);
++  --color-info-ink: var(--ui-info-ink);
+   --color-destructive-bd: var(--ui-destructive-bd);
+   --color-destructive-hover: var(--ui-destructive-hover);
+   --color-success-soft: var(--ui-success-soft);
+@@ -171,7 +175,7 @@
+   --ui-card-foreground: oklch(0.145 0 0);
+   --ui-popover: oklch(1 0 0);
+   --ui-popover-foreground: oklch(0.145 0 0);
+-  --ui-primary: oklch(0.603 0.218 257.3);
++  --ui-primary: oklch(0.55 0.21 257);
+   --ui-primary-foreground: oklch(1 0 0);
+   --ui-secondary: oklch(0.95 0 0);
+   --ui-secondary-foreground: oklch(0.42 0.16 250);
+@@ -278,7 +282,7 @@
+   --ui-card-foreground: oklch(0.965 0 0);
+   --ui-popover: oklch(0.3 0.005 286);
+   --ui-popover-foreground: oklch(0.965 0 0);
+-  --ui-primary: oklch(0.623 0.206 255.3);
++  --ui-primary: oklch(0.52 0.19 257);
+   --ui-primary-foreground: oklch(1 0 0);
+   --ui-secondary: oklch(0.335 0 0);
+   --ui-secondary-foreground: oklch(0.9 0.05 250);
+@@ -387,7 +391,7 @@
+     --ui-card-foreground: oklch(0.965 0 0);
+     --ui-popover: oklch(0.3 0.005 286);
+     --ui-popover-foreground: oklch(0.965 0 0);
+-    --ui-primary: oklch(0.623 0.206 255.3);
++    --ui-primary: oklch(0.52 0.19 257);
+     --ui-primary-foreground: oklch(1 0 0);
+     --ui-secondary: oklch(0.335 0 0);
+     --ui-secondary-foreground: oklch(0.9 0.05 250);
+@@ -479,3 +483,37 @@
      --ui-focus-ring: 0 0 0 3px oklch(0.623 0.206 255.3 / 30%);
    }
  }
++
++/* ── 语义色的「墨色」 ──────────────────────────────────────────
++   `--ui-*-soft` 是本色 10%~14% 的淡底，文字若直接用本色（红字压淡红底、
++   橙字压淡橙底），深色主题下几乎读不动、浅色主题也偏淡。
++   ink = 本色往**正文色**压一档：浅色主题变深、深色主题变浅，一个表达式
++   两种主题各自往正确方向走。 */
++:root {
++  --ui-destructive-ink: color-mix(in srgb, var(--ui-destructive) 68%, var(--ui-foreground));
++  --ui-warning-ink: color-mix(in srgb, var(--ui-warning) 68%, var(--ui-foreground));
++  --ui-success-ink: color-mix(in srgb, var(--ui-success) 68%, var(--ui-foreground));
++  --ui-info-ink: color-mix(in srgb, var(--ui-info) 68%, var(--ui-foreground));
++}
 +
 +/* ── 提示条的文字色 ────────────────────────────────────────────
 +   destructive / warning / success 三种提示条的底，是各自颜色的 10%~14%
@@ -1379,3 +1609,16 @@ index 49d0fba..a578fe2 100644
 +[data-slot='alert'][data-tone='success'] {
 +  color: color-mix(in srgb, var(--ui-success) 68%, var(--ui-foreground));
 +}
+diff --git a/desktop-tauri/ui-shared/proxy-retirement-dialog.tsx b/desktop-tauri/ui-shared/proxy-retirement-dialog.tsx
+index 4e05d8b..10e7b5b 100644
+--- a/desktop-tauri/ui-shared/proxy-retirement-dialog.tsx
++++ b/desktop-tauri/ui-shared/proxy-retirement-dialog.tsx
+@@ -26,7 +26,7 @@ export function ProxyRetirementDialog({ open, onClose, t, scope = '' }: {
+     <Dialog open={open} disablePointerDismissal onOpenChange={next => { if (!next) onClose() }}>
+       <DialogContent className='max-w-[540px]'>
+         <DialogBody className='gap-0 px-7 pt-7 pb-6 max-sm:px-5'>
+-          <div className='mb-5 grid size-11 place-items-center rounded-md border border-primary-bd bg-primary-soft text-primary'>
++          <div className='mb-5 grid size-11 place-items-center rounded-md border border-primary-bd bg-primary-soft text-primary-fg'>
+             <svg width='23' height='23' viewBox='0 0 24 24' fill='none' stroke='currentColor' strokeWidth='1.5' aria-hidden='true'>
+               <circle cx='12' cy='12' r='9' /><path d='M12 11v5m0-9h.01' strokeLinecap='round' />
+             </svg>

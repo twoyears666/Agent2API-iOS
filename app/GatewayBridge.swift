@@ -145,6 +145,14 @@ public final class GatewayBridge: NSObject {
             return false
         }
 
+        // ── 设备身份交给网关 ────────────────────────────────────
+        // iOS 上没有 `sw_vers`/`uname -a` 可跑，而网关的「系统信息」要显示
+        // 机型与系统版本。用环境变量把这两项带进去，Rust 侧在
+        // `system_info::os_version()` 里读（见那里的 iOS 分支）。
+        // 必须在 `agent2api_ios_start` **之前**设好：bootstrap 会读它。
+        setenv("AGENT2API_DEVICE_MODEL", UIDeviceInfo.machine, 1)
+        setenv("AGENT2API_OS_VERSION", UIDeviceInfo.systemVersion, 1)
+
         let logPath = Self.logURL().path
         Self.fileLog("配置目录 \(home.path)")
         Self.fileLog("插件包 \(packDirectory ?? "（无）")")
@@ -195,14 +203,23 @@ public final class GatewayBridge: NSObject {
 
 /// 设备与系统版本：日志里带上，排查时能区分「某台机器」还是「某个系统版本」。
 private enum UIDeviceInfo {
-    static var summary: String {
-        let device = ProcessInfo.processInfo
-        // 不引 UIKit 的 UIDevice 也能拿到型号：sysctl 的 hw.machine。
+    /// 机型标识（`hw.machine`，例如 `iPad14,6`）。
+    /// 不引 UIKit 的 UIDevice 也能拿到：sysctl 的 hw.machine。
+    static var machine: String {
         var systemInfo = utsname()
         uname(&systemInfo)
-        let machine = withUnsafeBytes(of: &systemInfo.machine) { raw in
+        return withUnsafeBytes(of: &systemInfo.machine) { raw in
             String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
         }
-        return "\(machine) iOS \(device.operatingSystemVersionString)"
+    }
+
+    /// 系统版本（`16.1.1 (20B101)` 这种）。
+    static var systemVersion: String {
+        ProcessInfo.processInfo.operatingSystemVersionString
+            .replacingOccurrences(of: "Version ", with: "")
+    }
+
+    static var summary: String {
+        "\(machine) iOS \(systemVersion)"
     }
 }
