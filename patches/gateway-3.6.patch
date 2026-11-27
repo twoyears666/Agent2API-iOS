@@ -1,22 +1,261 @@
+diff --git a/desktop-tauri/src-tauri/Cargo.lock b/desktop-tauri/src-tauri/Cargo.lock
+index a8bafaa..3d76c11 100644
+--- a/desktop-tauri/src-tauri/Cargo.lock
++++ b/desktop-tauri/src-tauri/Cargo.lock
+@@ -486,6 +486,26 @@ dependencies = [
+  "zeroize",
+ ]
+ 
++[[package]]
++name = "bindgen"
++version = "0.72.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
++dependencies = [
++ "bitflags 2.13.2",
++ "cexpr",
++ "clang-sys",
++ "itertools 0.13.0",
++ "log",
++ "prettyplease",
++ "proc-macro2",
++ "quote",
++ "regex",
++ "rustc-hash 2.1.3",
++ "shlex 1.3.0",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "bit-set"
+ version = "0.8.0"
+@@ -729,7 +749,7 @@ dependencies = [
+  "find-msvc-tools",
+  "jobserver",
+  "libc",
+- "shlex",
++ "shlex 2.0.1",
+ ]
+ 
+ [[package]]
+@@ -738,6 +758,15 @@ version = "1.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6d43a04d8753f35258c91f8ec639f792891f748a1edbd759cf1dcea3382ad83c"
+ 
++[[package]]
++name = "cexpr"
++version = "0.6.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
++dependencies = [
++ "nom",
++]
++
+ [[package]]
+ name = "cfb"
+ version = "0.7.3"
+@@ -827,6 +856,17 @@ dependencies = [
+  "inout 0.2.2",
+ ]
+ 
++[[package]]
++name = "clang-sys"
++version = "1.9.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "157a8ba7b480713b56f4c09fd13fc3e0a22a5dfab8097ba61cbc5feef950788a"
++dependencies = [
++ "glob",
++ "libc",
++ "libloading 0.8.9",
++]
++
+ [[package]]
+ name = "cmov"
+ version = "0.5.4"
+@@ -867,6 +907,15 @@ version = "0.9.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
+ 
++[[package]]
++name = "convert_case"
++version = "0.12.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "1af709f1f33454bf52eadfc8c78b3b9ef9cb26fb54d16dc9cd9a7299f899fd1b"
++dependencies = [
++ "unicode-segmentation",
++]
++
+ [[package]]
+ name = "cookie"
+ version = "0.18.2"
+@@ -2804,6 +2853,15 @@ version = "2.12.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
+ 
++[[package]]
++name = "itertools"
++version = "0.13.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "413ee7dfc52ee1a4949ceeb7dbc8a33f2d6c088194d9f922fb8318faf1f01186"
++dependencies = [
++ "either",
++]
++
+ [[package]]
+ name = "itertools"
+ version = "0.14.0"
+@@ -3118,7 +3176,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6e9ec52138abedcc58dc17a7c6c0c00a2bdb4f3427c7f63fa97fd0d859155caf"
+ dependencies = [
+  "gtk-sys",
+- "libloading",
++ "libloading 0.7.4",
+  "once_cell",
+ ]
+ 
+@@ -3147,6 +3205,16 @@ dependencies = [
+  "winapi",
+ ]
+ 
++[[package]]
++name = "libloading"
++version = "0.8.9"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
++dependencies = [
++ "cfg-if",
++ "windows-link 0.2.1",
++]
++
+ [[package]]
+ name = "libm"
+ version = "0.2.16"
+@@ -3288,6 +3356,12 @@ dependencies = [
+  "unicase",
+ ]
+ 
++[[package]]
++name = "minimal-lexical"
++version = "0.2.1"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
++
+ [[package]]
+ name = "miniz_oxide"
+ version = "0.8.9"
+@@ -3424,6 +3498,16 @@ version = "1.0.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+ 
++[[package]]
++name = "nom"
++version = "7.1.3"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
++dependencies = [
++ "memchr",
++ "minimal-lexical",
++]
++
+ [[package]]
+ name = "ntapi"
+ version = "0.4.3"
+@@ -4102,6 +4186,16 @@ version = "0.1.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "925383efa346730478fb4838dbe9137d2a47675ad789c546d150a6e1dd4ab31c"
+ 
++[[package]]
++name = "prettyplease"
++version = "0.2.37"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
++dependencies = [
++ "proc-macro2",
++ "syn 2.0.119",
++]
++
+ [[package]]
+ name = "primeorder"
+ version = "0.13.6"
+@@ -4632,6 +4726,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "a0a22bf72f515cc4189dd7c63d016f6de92a11eee98ddf7dd64794198f6eb34e"
+ dependencies = [
+  "rquickjs-core",
++ "rquickjs-macro",
+ ]
+ 
+ [[package]]
+@@ -4646,12 +4741,28 @@ dependencies = [
+  "rquickjs-sys",
+ ]
+ 
++[[package]]
++name = "rquickjs-macro"
++version = "0.14.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0a2ea9adb03b669c933482ff740b683cd36be7cef23891657a8ccb850401d286"
++dependencies = [
++ "convert_case",
++ "indexmap 2.14.2",
++ "proc-macro-crate 3.5.0",
++ "proc-macro2",
++ "quote",
++ "rquickjs-core",
++ "syn 3.0.5",
++]
++
+ [[package]]
+ name = "rquickjs-sys"
+ version = "0.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "cee271d0eeba64f0915b846cb7ae02e16faf3dfdffdca91731101d9d30fe3423"
+ dependencies = [
++ "bindgen",
+  "cc",
+ ]
+ 
+@@ -5087,6 +5198,12 @@ dependencies = [
+  "digest",
+ ]
+ 
++[[package]]
++name = "shlex"
++version = "1.3.0"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "0fda2ff0d084019ba4d7c6f371c95d8fd75ce3524c3cb8fb653a3023f6323e64"
++
+ [[package]]
+ name = "shlex"
+ version = "2.0.1"
+@@ -6765,7 +6882,7 @@ dependencies = [
+  "cranelift-frontend",
+  "cranelift-native",
+  "gimli",
+- "itertools",
++ "itertools 0.14.0",
+  "log",
+  "object",
+  "pulley-interpreter",
 diff --git a/desktop-tauri/src-tauri/server/Cargo.toml b/desktop-tauri/src-tauri/server/Cargo.toml
-index 2450677..f1ac2cc 100644
+index 2450677..ced189b 100644
 --- a/desktop-tauri/src-tauri/server/Cargo.toml
 +++ b/desktop-tauri/src-tauri/server/Cargo.toml
-@@ -71,7 +71,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
+@@ -71,8 +71,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
  # 不要改这一行 —— 那会让干净 clone 的构建依赖某个人的磁盘布局。
  agent2api-provider-protocol = { git = "https://github.com/ProvidersPlugin/Agent2Providers", tag = "v3.4.0" }
  # LTS 安全补丁；不链接 WASI，不向插件暴露文件、进程或环境变量。
 -wasmtime = { version = "36.0.19", default-features = false, features = ["async", "cache", "cranelift", "pooling-allocator", "runtime", "std"] }
+-sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
 +# `pulley`：便携解释器后端。侧载 ipa 没有 JIT 权限（iOS 的 W^X 不允许
 +# PROT_EXEC 的匿名映射），cranelift 生成机器码那一步会被内核拒掉，
 +# 只能退到解释执行。tipa（TrollStore）/ deb（越狱）拿得到
 +# dynamic-codesigning，仍然走 cranelift。两种后端都编进去，运行时按
 +# 探测结果选（见 wasm/compilation.rs 的 strategy()）。
 +wasmtime = { version = "36.0.19", default-features = false, features = ["async", "cache", "cranelift", "pulley", "pooling-allocator", "runtime", "std"] }
- sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
  # Qoder 国际版签到的 UMID 组件安装（providers/qoder/risk.rs）：官方 qodercli
  # npm 包是 .tgz（gzip + tar），解出内嵌的 runtime-info 二进制。flate2 已在
-@@ -117,7 +122,12 @@ hmac = "0.12"
+ # 依赖树里（image 拉的），声明出来直接复用；tar 解析手写（几十行，见 risk.rs）
+@@ -117,7 +121,12 @@ hmac = "0.12"
  chrono = "0.4"
  chrono-tz = "0.10"
  croner = "5.0"
@@ -30,6 +269,23 @@ index 2450677..f1ac2cc 100644
  qrcode = { version = "0.14", default-features = false, features = ["svg"] }
  futures = "0.3"
  tokio-stream = "0.1"
+@@ -231,6 +240,16 @@ tikv-jemallocator = "0.7"
+ [target.'cfg(unix)'.dependencies]
+ libc = "0.2"
+ 
++# ── sysinfo 只给非 iOS 用 ─────────────────────────────────────
++# 它的 `unix/apple/process.rs` 直接调 macOS 的 `proc_pidinfo` /
++# `PROC_PIDLISTFDS`，而 cfg 把 iOS 也归进了 `unix/apple`，于是 iOS 目标
++# 编不过（`cannot find function proc_pidinfo in crate libc`）。
++# iOS 需要的只是「总内存 / 可用内存 / 本进程占用」三个数，用原生 API 就够
++# （见 runtime_capacity/monitor.rs 的 ios 分支），不值得为一个依赖去 vendor
++# 整个 crate。
++[target.'cfg(not(target_os = "ios"))'.dependencies]
++sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
++
+ [dev-dependencies]
+ # 路由级测试用 `ServiceExt::oneshot` 直接打 Router（不占端口、不跑 serve），
+ # 见 `server/http.rs` 的 CORS 用例。util 是 oneshot 所在的那个 feature。
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 index 1485e99..3afae4a 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
@@ -197,3 +453,133 @@ index 4c7a4e3..22cabc7 100644
              "defaultMemoryMib": manifest::DEFAULT_MEMORY_MIB, "maxMemoryMib": manifest::MAX_MEMORY_MIB,
              "accountStateBytes": 2 * 1024 * 1024, "conversationTtlMs": 86_400_000,
              "publicImageBytes": resource_fetch::MAX_IMAGE_BYTES, "publicDownloadBytes": resource_fetch::MAX_TOTAL_BYTES,
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
+index 4e4ea90..01db7c2 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
+@@ -2,6 +2,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
+ use std::time::{Duration, Instant};
+ 
+ use serde::Serialize;
++#[cfg(not(target_os = "ios"))]
+ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+ 
+ #[derive(Clone, Copy, Debug, Serialize)]
+@@ -18,6 +19,7 @@ pub struct Resources {
+     pub os_pressure_level: Option<u8>,
+ }
+ 
++#[cfg(not(target_os = "ios"))]
+ struct Monitor {
+     system: System,
+     updated: Instant,
+@@ -34,6 +36,7 @@ fn fallback() -> Resources {
+     }
+ }
+ 
++#[cfg(not(target_os = "ios"))]
+ pub fn sample() -> Resources {
+     static MONITOR: OnceLock<Mutex<Monitor>> = OnceLock::new();
+     static LAST: OnceLock<RwLock<Resources>> = OnceLock::new();
+@@ -180,3 +183,101 @@ fn read_memory_stat_sum(path: &str, keys: &[&str]) -> u64 {
+         } else { sum }
+     })
+ }
++
++// ── iOS：不用 sysinfo ─────────────────────────────────────────
++//
++// 见 Cargo.toml 里 `[target.'cfg(not(target_os = "ios"))'.dependencies]` 的
++// 说明：sysinfo 的 apple 分支直接调 macOS 的 `proc_pidinfo`，iOS 编不过。
++// 而这里真正需要的只有三个数，用 iOS 自带的 API 取更准也更省：
++//
++//   总内存      sysctl hw.memsize
++//   可用内存    os_proc_available_memory() —— iOS 13+ 专门回答「本进程还能再
++//               申请多少」，比「系统空闲页」更贴合容量决策；拿不到时退回 1/3
++//   本进程占用  getrusage(RUSAGE_SELF).ru_maxrss（Darwin 上单位是字节）
++//
++// 容器字段与内核内存压力等级在 iOS 上没有对应物，保持 None。
++#[cfg(target_os = "ios")]
++mod ios {
++    use std::sync::{Mutex, OnceLock};
++    use std::time::{Duration, Instant};
++
++    pub(super) fn total_bytes() -> u64 {
++        let mut value: u64 = 0;
++        let mut size = std::mem::size_of::<u64>() as libc::size_t;
++        let name = b"hw.memsize\0";
++        let rc = unsafe {
++            libc::sysctlbyname(
++                name.as_ptr() as *const libc::c_char,
++                &mut value as *mut u64 as *mut libc::c_void,
++                &mut size,
++                std::ptr::null_mut(),
++                0,
++            )
++        };
++        if rc == 0 { value } else { 0 }
++    }
++
++    // 声明而不是走 libc crate：不同版本的 libc 对这个符号的暴露不一致，
++    // 而它是 iOS 13+ 的稳定 C 接口，直接 extern 更省事。
++    extern "C" {
++        fn os_proc_available_memory() -> usize;
++    }
++
++    pub(super) fn available_bytes(total: u64) -> u64 {
++        let value = unsafe { os_proc_available_memory() } as u64;
++        if value > 0 { value.min(total) } else { total / 3 }
++    }
++
++    pub(super) fn process_bytes() -> u64 {
++        let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();
++        let rc = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
++        if rc == 0 {
++            let usage = unsafe { usage.assume_init() };
++            // Darwin 的 ru_maxrss 单位是字节（Linux 是 KiB）
++            usage.ru_maxrss.max(0) as u64
++        } else {
++            0
++        }
++    }
++
++    pub(super) fn cached(compute: impl FnOnce() -> super::Resources) -> super::Resources {
++        static SLOT: OnceLock<Mutex<(Instant, Option<super::Resources>)>> = OnceLock::new();
++        let slot = SLOT.get_or_init(|| {
++            Mutex::new((Instant::now() - Duration::from_secs(2), None))
++        });
++        let Ok(mut guard) = slot.try_lock() else {
++            return super::fallback();
++        };
++        // 与桌面端同一节奏：1 秒内复用上一次采样，避免高频调用把 sysctl 打满
++        if let (true, Some(resources)) = (guard.0.elapsed() < Duration::from_secs(1), guard.1) {
++            return resources;
++        }
++        let resources = compute();
++        guard.0 = Instant::now();
++        guard.1 = Some(resources);
++        resources
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub fn sample() -> Resources {
++    ios::cached(|| {
++        let cores = std::thread::available_parallelism().map(usize::from).unwrap_or(1);
++        let total_bytes = ios::total_bytes();
++        if total_bytes == 0 {
++            return fallback();
++        }
++        Resources {
++            total_bytes,
++            available_bytes: ios::available_bytes(total_bytes),
++            process_bytes: ios::process_bytes(),
++            container_bytes: None,
++            // 单进程内的 CPU 占比在这里没有可靠口径（拿不到其它线程的累计时间），
++            // 容量决策用的是内存，CPU 这一项保持 0 而不是编一个数出来。
++            cpu_percent: 0.0,
++            cores,
++            connection_ceiling: connection_ceiling(),
++            os_pressure_level: None,
++        }
++    })
++}
