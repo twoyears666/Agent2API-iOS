@@ -13,7 +13,7 @@ import WebKit
  （用户自己配过就听用户的，见那里的注释）。
 
  ── 为什么要在 super 之前起网关 ────────────────────────────
- 界面第一帧就会 `fetch /api/*`。等 WebView 起来再起网关，用户看到的是满屏
+ 界面第一帧就会 `fetch /api/…`。等 WebView 起来再起网关，用户看到的是满屏
  「无法连接网关」。所以在 `super.viewDidLoad()`（Capacitor 在这里创建并加载
  WebView）之前同步把网关拉起来。
 
