@@ -453,8 +453,23 @@ index 4c7a4e3..22cabc7 100644
              "defaultMemoryMib": manifest::DEFAULT_MEMORY_MIB, "maxMemoryMib": manifest::MAX_MEMORY_MIB,
              "accountStateBytes": 2 * 1024 * 1024, "conversationTtlMs": 86_400_000,
              "publicImageBytes": resource_fetch::MAX_IMAGE_BYTES, "publicDownloadBytes": resource_fetch::MAX_TOTAL_BYTES,
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/qoder_umid/discovery.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/qoder_umid/discovery.rs
+index c8496c0..c910e5e 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/qoder_umid/discovery.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/qoder_umid/discovery.rs
+@@ -1,7 +1,9 @@
+ use std::path::{Path, PathBuf};
+ 
+ pub(super) fn roots() -> Vec<PathBuf> {
+-    let mut roots = Vec::new();
++    // 显式标注：iOS 上下面几个平台的 push 分支都被 cfg 掉，
++    // 不标注的话 `Vec::new()` 推不出元素类型（E0282）。
++    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+     for name in ["Qoder", "Qoder CN"] {
+         #[cfg(windows)] {
+             roots.extend(registry(name));
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
-index 4e4ea90..06af2d8 100644
+index 4e4ea90..fe605dd 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
 @@ -2,6 +2,7 @@ use std::sync::{Mutex, OnceLock, RwLock};
@@ -492,7 +507,15 @@ index 4e4ea90..06af2d8 100644
  fn platform_available_memory(system: &System, _total_bytes: u64) -> u64 {
      system.available_memory()
  }
-@@ -180,3 +185,101 @@ fn read_memory_stat_sum(path: &str, keys: &[&str]) -> u64 {
+@@ -160,6 +165,7 @@ fn cgroup_available_memory(cgroup: &sysinfo::CGroupLimits) -> u64 {
+ }
+ 
+ #[cfg(not(target_os = "linux"))]
++#[cfg(not(target_os = "ios"))]
+ fn cgroup_available_memory(cgroup: &sysinfo::CGroupLimits) -> u64 { cgroup.free_memory }
+ 
+ #[cfg(target_os = "linux")]
+@@ -180,3 +186,101 @@ fn read_memory_stat_sum(path: &str, keys: &[&str]) -> u64 {
          } else { sum }
      })
  }
