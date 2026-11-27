@@ -24,7 +24,13 @@ public final class GatewayBridge: NSObject {
     @objc public static let shared = GatewayBridge()
 
     /// 候选端口：固定首选 + 顺延范围。
-    private static let ports: [UInt16] = [34653, 34654, 34655, 34656, 34657]
+    ///
+    /// ── 为什么是 3066（临时） ──────────────────────────────────
+    /// 桌面端默认端口是 3065；这里刻意错开一位，方便在同一台机器上用
+    /// `curl 127.0.0.1:3066` 直接打手机上的网关做对照。
+    /// **这是临时值**，后续会换回 34653 那一组高位端口 —— 高位段与桌面端
+    /// 撞车的概率更低，也不会和常见的本地开发服务抢位置。
+    private static let ports: [UInt16] = [3066, 3067, 3068, 3069, 3070]
 
     private(set) var port: UInt16 = 0
     private(set) var lastError: String?

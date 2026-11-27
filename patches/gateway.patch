@@ -1,3 +1,582 @@
+diff --git a/desktop-tauri/mobile/src/App.tsx b/desktop-tauri/mobile/src/App.tsx
+index ed1fbc4..2045039 100644
+--- a/desktop-tauri/mobile/src/App.tsx
++++ b/desktop-tauri/mobile/src/App.tsx
+@@ -1,5 +1,5 @@
+ import React, { useEffect } from 'react'
+-import { AppFrame } from '@ui'
++import { Alert, AppFrame } from '@ui'
+ import { store, useStore, bootstrapTheme } from './state/store'
+ import { TabBar, Toast, AuthGate, ThemeSync } from './components/Shell'
+ import { PwaNotice } from './components/PwaNotice'
+@@ -19,7 +19,6 @@ import { SettingsPage } from './pages/SettingsPage'
+ import { DocsPage } from './pages/DocsPage'
+ import { AgentPage } from './pages/AgentPage'
+ import { ToolsPage } from './pages/ToolsPage'
+-import { ServersPage } from './pages/ServersPage'
+ import { CheckinPage } from './pages/CheckinPage'
+ import { PluginsPage } from './pages/PluginsPage'
+ import type { ScreenId } from './lib/routes'
+@@ -56,7 +55,6 @@ const SCREENS: Record<ScreenId, ScreenDef> = {
+   docs: { title: t('接口文档'), component: DocsPage },
+   agent: { title: t('Agent 配置'), component: AgentPage },
+   tools: { title: t('工具服务'), component: ToolsPage },
+-  servers: { title: t('服务器'), component: ServersPage },
+   checkin: { title: t('签到中心'), component: CheckinPage },
+   plugins: { title: t('网关插件'), component: PluginsPage },
+ }
+@@ -70,11 +68,13 @@ export function App() {
+   // 助手页自己滚动对话区，外层不再创建第二个滚动容器。
+   const fillHeight = state.route.screen === 'assistant'
+   /**
+-   * APK 首次启动、一台服务器都没配：**没有地址就什么都拉不到**，所以直接
+-   * 顶掉整个界面（不显示标签栏 —— 切到别的标签也是空的）。配好一台之后
+-   * 这里自然放行。
++   * 网关没起来。
++   *
++   * 以前这里会落到「服务器」页让用户填地址 —— 那套「连别的网关」的形态已经
++   * 去掉了：网关就是链进本 App 的那一个，地址由原生侧注入。起不来时用户唯一
++   * 能做的就是重启 App，所以这里只报事实，不给出兑现不了的出路。
+    */
+-  const needsServer = state.packaged && !state.server
++  const needsGateway = state.packaged && !state.server
+ 
+   useEffect(() => {
+     bootstrapTheme()
+@@ -140,15 +140,19 @@ export function App() {
+ 
+   useEffect(() => {
+     // 页面标题跟着当前页走（PWA 里影响任务切换器的显示）
+-    document.title = needsServer ? `${t('服务器')} · Agent2API` : `${def.title} · Agent2API`
+-  }, [def.title, needsServer])
++    document.title = needsGateway ? `${t('网关未启动')} · Agent2API` : `${def.title} · Agent2API`
++  }, [def.title, needsGateway])
+ 
+-  if (needsServer) {
++  if (needsGateway) {
+     return (
+       <AppFrame className='m-app'>
+         <ThemeSync />
+-        <div className='m-scroll' data-screen='servers'>
+-          <ServersPage key={state.serverRevision} />
++        <div className='m-scroll' data-screen='gateway-down'>
++          <div className='m-page' style={{ padding: '22px 18px' }}>
++            <Alert variant='destructive'>
++              {t('网关没有启动。请从后台完全退出 App 后重新打开。')}
++            </Alert>
++          </div>
+         </div>
+         <Toast />
+       </AppFrame>
+diff --git a/desktop-tauri/mobile/src/components/AppUpdateSettings.tsx b/desktop-tauri/mobile/src/components/AppUpdateSettings.tsx
+index 0dabb1a..048dda2 100644
+--- a/desktop-tauri/mobile/src/components/AppUpdateSettings.tsx
++++ b/desktop-tauri/mobile/src/components/AppUpdateSettings.tsx
+@@ -97,6 +97,6 @@ export function AppUpdateSettings({ onChanged }: { onChanged: (channelsChanged:
+     </div>
+     <p className='m-t2'>{t('beta 版可能不稳定。两项同时开启时，按版本号选择最高版本，不会降级；安装到正式版或 beta 版后仍保留关注选择。')}</p>
+     <p className='m-t2'>{t('插件默认跟随这里的更新通道、自动检查和间隔；可在插件设置中单独设置。')}</p>
+-    {error ? <Alert variant='destructive' className='m-t2' role='alert' style={{ color: 'var(--m-danger)' }}>{error}</Alert> : null}
++    {error ? <Alert variant='destructive' className='m-t2' role='alert'>{error}</Alert> : null}
+   </div>
+ }
+diff --git a/desktop-tauri/mobile/src/components/Shell.tsx b/desktop-tauri/mobile/src/components/Shell.tsx
+index 554edd5..2e75307 100644
+--- a/desktop-tauri/mobile/src/components/Shell.tsx
++++ b/desktop-tauri/mobile/src/components/Shell.tsx
+@@ -122,14 +122,6 @@ export function AuthGate() {
+   const [busy, setBusy] = useState(false)
+   if (!state.authLost) return null
+ 
+-  /**
+-   * APK 里登录页是整屏的，用户被登出后看不到「设置 → 服务器」。
+-   * 登录页给了「换一台服务器」入口，它把用户压进服务器页 —— 这一屏必须让开，
+-   * 否则登录页盖住整个界面，列表点不到。authLost 故意不清：用户取消返回后
+-   * 登录页会重新盖上来，换到新服务器也会按新地址重新弹。
+-   */
+-  if (state.packaged && state.route.screen === 'servers') return null
+-
+   // 打包形态走整屏的应用内登录页（login / key 两种模式它都覆盖）
+   if (state.packaged) return <LoginPage mode={state.authLost} />
+ 
+diff --git a/desktop-tauri/mobile/src/lib/routes.ts b/desktop-tauri/mobile/src/lib/routes.ts
+index 521ff01..8f7b3ce 100644
+--- a/desktop-tauri/mobile/src/lib/routes.ts
++++ b/desktop-tauri/mobile/src/lib/routes.ts
+@@ -1,6 +1,6 @@
+ export const SCREEN_IDS = [
+   'home', 'report', 'accounts', 'assistant', 'more', 'models', 'keys', 'proxies',
+-  'tasks', 'requests', 'logs', 'settings', 'docs', 'agent', 'tools', 'servers', 'checkin', 'plugins',
++  'tasks', 'requests', 'logs', 'settings', 'docs', 'agent', 'tools', 'checkin', 'plugins',
+ ] as const
+ 
+ export type ScreenId = typeof SCREEN_IDS[number]
+diff --git a/desktop-tauri/mobile/src/lib/servers.ts b/desktop-tauri/mobile/src/lib/servers.ts
+index 51dddf0..5933a1c 100644
+--- a/desktop-tauri/mobile/src/lib/servers.ts
++++ b/desktop-tauri/mobile/src/lib/servers.ts
+@@ -117,6 +117,9 @@ function readServers(): ServerEntry[] {
+   }
+ }
+ 
++/** 内置（进程内）网关在服务器列表里的固定 id */
++const BUILTIN_ID = 'builtin'
++
+ function writeServers(list: ServerEntry[]): void {
+   try {
+     localStorage.setItem(SERVERS_KEY, JSON.stringify(list))
+@@ -129,6 +132,24 @@ export function listServers(): ServerEntry[] {
+   return readServers()
+ }
+ 
++/**
++ * 网关跑在**本进程**里时，原生壳注入的本机地址。
++ *
++ * ── 为什么需要这个 ──────────────────────────────────────────
++ * 桌面端与「手机连电脑上的网关」这两种形态，地址都由用户填。iOS 上多出
++ * 第三种：网关是链进 App 的那个 Rust 静态库起的，绑在 127.0.0.1 上，端口
++ * 由内核分配 —— 用户既不知道、也不该去填。
++ *
++ * 原生侧在 WebView 起页面之前注入 `window.__A2A_LOCAL_GATEWAY__`
++ * （见 ios/app/GatewayBridge.swift），这里只负责认它。
++ */
++export function builtinServer(): ServerEntry | null {
++  if (typeof window === 'undefined') return null
++  const base = (window as Window & { __A2A_LOCAL_GATEWAY__?: unknown }).__A2A_LOCAL_GATEWAY__
++  if (typeof base !== 'string' || !base) return null
++  return { id: BUILTIN_ID, name: '本机网关', base }
++}
++
+ /** 当前服务器；未配置过返回 null（APK 首次启动就是这个状态） */
+ export function activeServer(): ServerEntry | null {
+   if (!isPackaged()) {
+@@ -142,7 +163,12 @@ export function activeServer(): ServerEntry | null {
+   } catch {
+     /* 忽略 */
+   }
+-  return list.find(item => item.id === id) || list[0] || null
++  // ── 只连自己 ───────────────────────────────────────────────
++  // 网关是链进本 App 的那一个，地址由原生侧注入（见 builtinServer）。
++  // 这里刻意**不看** readServers()：多服务器切换那套形态已经去掉了，
++  // 留着列表只会让「用户以为能连别的网关」这种误解有地方生根。
++  // 拿不到地址（原生没起来）就返回 null —— 由 App 显示「网关没启动」。
++  return builtinServer()
+ }
+ 
+ /** 请求用的基地址；没有可用服务器时返回空串（调用方应先进配置页） */
+diff --git a/desktop-tauri/mobile/src/pages/LoginPage.tsx b/desktop-tauri/mobile/src/pages/LoginPage.tsx
+index be77dd1..1dcba71 100644
+--- a/desktop-tauri/mobile/src/pages/LoginPage.tsx
++++ b/desktop-tauri/mobile/src/pages/LoginPage.tsx
+@@ -1,10 +1,10 @@
+ import { Progress as UiProgress, Verification } from '@ui'
+ import { useEffect, useRef, useState } from 'react'
+ import { Icon } from '../components/Icon'
+-import { store, useStore } from '../state/store'
++import { store } from '../state/store'
+ import { authenticate, fetchPanelStatus, solveCaptcha } from '../api/auth'
+ import { storeApiKey } from '../api/client'
+-import { baseLabel, serverIdentity } from '../lib/servers'
++import { serverIdentity } from '../lib/servers'
+ import { t } from '../i18n'
+ import { Alert, AppFrame, Button, Field as UiField, FieldLabel, Input } from '@ui'
+ 
+@@ -32,7 +32,6 @@ import { Alert, AppFrame, Button, Field as UiField, FieldLabel, Input } from '@u
+  * 办法带上凭证（`Allow-Origin: *` 下浏览器不带 cookie）。
+  */
+ export function LoginPage({ mode, onDone }: { mode: 'login' | 'key'; onDone?: () => void }) {
+-  const { server, packaged } = useStore()
+   const [username, setUsername] = useState('')
+   const [password, setPassword] = useState('')
+   const [apiKey, setApiKey] = useState('')
+@@ -200,40 +199,6 @@ export function LoginPage({ mode, onDone }: { mode: 'login' | 'key'; onDone?: ()
+       </div>
+ 
+       <div style={{ flex: 1, padding: '0 20px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+-        {/* 当前服务器：登录前最该确认的一件事，给成一条可点的行 */}
+-        <Button size='default' variant='ghost'
+-          type='button'
+-          className='m-row h-auto min-h-[52px] w-full justify-start rounded-none border-0 px-3.5 py-3 text-left'
+-          disabled={busy}
+-          onClick={() => packaged && store.push('servers')}
+-          style={{
+-            borderRadius: 'var(--m-r-md)',
+-            border: '1px solid var(--m-line)',
+-            background: 'var(--m-surface)',
+-            minHeight: 56,
+-          }}
+-        >
+-          <span
+-            className='m-logo'
+-            style={{ background: 'var(--m-primary-soft)', borderColor: 'transparent', color: 'var(--m-primary)' }}
+-          >
+-            <Icon name='server' />
+-          </span>
+-          <div className='m-grow' style={{ minWidth: 0 }}>
+-            <div className='m-t1' style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+-              {server?.name || baseLabel(server?.base || '') || t('未选择服务器')}
+-            </div>
+-            <div className='m-t2 m-mono' style={{ fontSize: 11.5 }}>
+-              {server?.base ? baseLabel(server.base) : t('点此添加服务器')}
+-            </div>
+-          </div>
+-          {packaged ? (
+-            <span className='m-chev'>
+-              <Icon name='chev' />
+-            </span>
+-          ) : null}
+-        </Button>
+-
+         {mode === 'key' ? (
+           <Field
+             label={t('API Key')}
+@@ -293,29 +258,6 @@ export function LoginPage({ mode, onDone }: { mode: 'login' | 'key'; onDone?: ()
+           {busy ? t('验证中…') : mode === 'key' ? t('保存并继续') : setup ? t('创建并进入') : t('登录')}
+         </Button>
+ 
+-        {/*
+-          登录页是整屏的，用户被登出后看不到「设置 → 服务器」——
+-          这里给一个直达入口：压进服务器页，选/加完一台后它会自己退回原页。
+-        */}
+-        {packaged ? (
+-          <Button size='default' variant='ghost'
+-            type='button'
+-            disabled={busy}
+-            onClick={() => store.push('servers')}
+-            style={{
+-              display: 'block',
+-              width: '100%',
+-              marginTop: 2,
+-              padding: '10px 0',
+-              border: 0,
+-              background: 'none',
+-              color: 'var(--m-primary)',
+-              fontSize: 12.5,
+-            }}
+-          >
+-            {t('换一台服务器')}
+-          </Button>
+-        ) : null}
+       </div>
+ 
+       <div
+diff --git a/desktop-tauri/mobile/src/pages/ServersPage.tsx b/desktop-tauri/mobile/src/pages/ServersPage.tsx
+deleted file mode 100644
+index 9e53104..0000000
+--- a/desktop-tauri/mobile/src/pages/ServersPage.tsx
++++ /dev/null
+@@ -1,266 +0,0 @@
+-import { useState } from 'react'
+-import { Icon } from '../components/Icon'
+-import { PageHead, PageIntro, SectionHead, ErrorNote } from '../components/ui'
+-import { store, useStore } from '../state/store'
+-import { probe } from '../api/client'
+-import { baseLabel, normalizeBase } from '../lib/servers'
+-import { t } from '../i18n'
+-import { Button, Card, Label, Input } from '@ui'
+-import { Badge } from '@ui'
+-
+-/**
+- * 服务器配置（仅 APK）。
+- *
+- * ── 为什么单独一屏而不是塞进设置页 ────────────────────────────
+- * 首次启动时还没有任何服务器，所有页面都拿不到数据 —— 这时设置页本身也
+- * 是空的。所以它必须是**前置**的一屏：没配置就进不去主界面。
+- *
+- * ── 为什么先探活再保存 ────────────────────────────────────────
+- * 地址填错（少写端口、多写 `/m`、网关没开局域网访问）是最高频的失败。
+- * 保存前打一次 `/health`，把「连不上」当场说清楚，比存进去之后每个页面
+- * 各报一次错要好得多。探活成功顺带显示网关版本，用户能确认连的是对的那台。
+- */
+-export function ServersPage() {
+-  const { servers, server, stack } = useStore()
+-  /** 压栈进来（登录层的「换一台服务器」）而不是首次启动时的整屏 */
+-  const stacked = stack.length > 0
+-  const [editing, setEditing] = useState<string | null>(null)
+-  const [draftName, setDraftName] = useState('')
+-  const [draftBase, setDraftBase] = useState('')
+-  const [busy, setBusy] = useState(false)
+-  const [error, setError] = useState('')
+-  const [probed, setProbed] = useState<{ version?: string } | null>(null)
+-
+-  const startAdd = () => {
+-    setEditing('new')
+-    setDraftName('')
+-    setDraftBase('')
+-    setError('')
+-    setProbed(null)
+-  }
+-
+-  const startEdit = (id: string) => {
+-    const entry = servers.find(item => item.id === id)
+-    if (!entry) return
+-    setEditing(id)
+-    setDraftName(entry.name)
+-    setDraftBase(baseLabel(entry.base))
+-    setError('')
+-    setProbed(null)
+-  }
+-
+-  const cancel = () => {
+-    setEditing(null)
+-    setError('')
+-    setProbed(null)
+-  }
+-
+-  const save = async () => {
+-    const base = normalizeBase(draftBase)
+-    if (!base) {
+-      setError(t('地址格式不对。填「IP 或域名:端口」，可带 http:// 或 https://，例如 192.168.1.23:3065'))
+-      return
+-    }
+-    setBusy(true)
+-    setError('')
+-    const result = await probe(base)
+-    setBusy(false)
+-    if (!result.ok) {
+-      setError(t('连不上这台网关。确认地址与端口正确、网关已启动，且已开启「局域网访问」；用 https 时还要确认证书有效'))
+-      return
+-    }
+-    setProbed({ version: result.version })
+-    if (editing === 'new') {
+-      store.addServer({ name: draftName, base })
+-    } else if (editing) {
+-      store.updateServer(editing, { name: draftName, base })
+-    }
+-    setEditing(null)
+-    setProbed(null)
+-    store.toast(t('已保存'))
+-    // 换到新服务器后立刻拉一次会话；没登录会弹登录层
+-    void store.refresh(true).then(() => {
+-      // 这一屏是从登录层的「换一台服务器」压进来的：保存完退回原页，
+-      // 登录层（需要的话）会重新盖上来，用户不会卡在服务器列表里
+-      if (store.get().stack.length > 0) store.back()
+-    })
+-  }
+-
+-  return (
+-    <div className='m-page'>
+-      {/* 作为二级页压栈进来时顶部已有返回栏，标题不再重复一遍 */}
+-      {stacked ? (
+-        <PageIntro
+-          subtitle={servers.length ? t('已添加 {n} 台', { n: servers.length }) : t('先添加一台网关')}
+-          actions={
+-            <Button size='touch-sm' variant='default' type='button' className='m-btn m-sm' onClick={startAdd} disabled={editing === 'new'}>
+-              <Icon name='plus' />
+-              {t('添加')}
+-            </Button>
+-          }
+-        />
+-      ) : (
+-        <PageHead
+-          title={t('服务器')}
+-          subtitle={servers.length ? t('已添加 {n} 台', { n: servers.length }) : t('先添加一台网关')}
+-          actions={
+-            <Button size='touch-sm' variant='default' type='button' className='m-btn m-sm' onClick={startAdd} disabled={editing === 'new'}>
+-              <Icon name='plus' />
+-              {t('添加')}
+-            </Button>
+-          }
+-        />
+-      )}
+-
+-      {error ? <ErrorNote text={error} /> : null}
+-
+-      {/* 编辑表单：新增与修改共用 */}
+-      {editing ? (
+-        <div className='m-section' style={{ marginTop: 0 }}>
+-          <Card className='m-card m-card-pad'>
+-            <div style={{ fontSize: 13, fontWeight: 600 }}>
+-              {editing === 'new' ? t('添加服务器') : t('编辑服务器')}
+-            </div>
+-            <Label style={{ display: 'block', marginTop: 12 }}>
+-              <span style={{ fontSize: 12, color: 'var(--m-text-3)' }}>{t('地址')}</span>
+-              <Input
+-                value={draftBase}
+-                onChange={event => setDraftBase(event.target.value)}
+-                placeholder='192.168.1.23:3065 或 https://gw.example.com'
+-                inputMode='url'
+-                autoCapitalize='off'
+-                autoCorrect='off'
+-                spellCheck={false}
+-                style={{
+-                  width: '100%',
+-                  boxSizing: 'border-box',
+-                  marginTop: 5,
+-                  height: 44,
+-                  padding: '0 12px',
+-                  borderRadius: 11,
+-                  border: '1px solid var(--m-line-strong)',
+-                  background: 'var(--m-surface-2)',
+-                  color: 'var(--m-text)',
+-                  fontSize: 16,
+-                  fontFamily: 'var(--m-mono)',
+-                }}
+-              />
+-            </Label>
+-            <div style={{ fontSize: 11.5, color: 'var(--m-text-3)', marginTop: 6, lineHeight: 1.6 }}>
+-              {t('填「IP 或域名:端口」。协议可写 http:// 或 https://，不写默认 http；http 不写端口默认 3065，https 默认 443。地址里的 /m、/v1 会自动去掉。')}
+-            </div>
+-            <Label style={{ display: 'block', marginTop: 12 }}>
+-              <span style={{ fontSize: 12, color: 'var(--m-text-3)' }}>{t('备注名（可选）')}</span>
+-              <Input
+-                value={draftName}
+-                onChange={event => setDraftName(event.target.value)}
+-                placeholder={t('例如：家里、公司')}
+-                style={{
+-                  width: '100%',
+-                  boxSizing: 'border-box',
+-                  marginTop: 5,
+-                  height: 44,
+-                  padding: '0 12px',
+-                  borderRadius: 11,
+-                  border: '1px solid var(--m-line-strong)',
+-                  background: 'var(--m-surface-2)',
+-                  color: 'var(--m-text)',
+-                  fontSize: 16,
+-                }}
+-              />
+-            </Label>
+-            <div className='m-btn-row' style={{ marginTop: 14 }}>
+-              <Button size='touch' variant='outline' type='button' className='m-btn m-ghost w-full' onClick={cancel} disabled={busy}>
+-                {t('取消')}
+-              </Button>
+-              <Button size='touch' variant='default' type='button' className='m-btn w-full' onClick={() => void save()} disabled={busy || !draftBase.trim()}>
+-                {busy ? t('正在连接…') : t('连接并保存')}
+-              </Button>
+-            </div>
+-          </Card>
+-        </div>
+-      ) : null}
+-
+-      <div className='m-section'>
+-        <SectionHead title={t('已添加的服务器')} />
+-        {servers.length === 0 ? (
+-          <Card className='m-card m-card-pad' style={{ fontSize: 12.5, color: 'var(--m-text-2)', lineHeight: 1.7 }}>
+-            {t('还没有添加服务器。点右上角「添加」，填入网关所在机器的 IP 或域名与端口。')}
+-          </Card>
+-        ) : (
+-          <Card className='m-card'>
+-            {servers.map(entry => {
+-              const current = server?.id === entry.id
+-              return (
+-                <div key={entry.id} className='m-row'>
+-                  <span
+-                    className='m-logo'
+-                    style={
+-                      current
+-                        ? { background: 'var(--m-primary-soft)', borderColor: 'transparent', color: 'var(--m-primary)' }
+-                        : undefined
+-                    }
+-                  >
+-                    <Icon name='server' />
+-                  </span>
+-                  <Button size='default' variant='ghost'
+-                    type='button'
+-                    className='m-grow'
+-                    onClick={() => {
+-                      store.switchServer(entry.id)
+-                      void store.refresh(true).then(() => {
+-                        // 从登录层压进来的：选完这台就退回原页，登录层按新服务器重新弹
+-                        if (store.get().stack.length > 0) store.back()
+-                      })
+-                    }}
+-                    style={{ border: 0, background: 'none', textAlign: 'left', padding: 0 }}
+-                  >
+-                    <div className='m-t1' style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+-                      {entry.name || baseLabel(entry.base)}
+-                      {current ? (
+-                        <Badge variant='brand' shape='tag' className='m-badge m-badge-brand' style={{ height: 18, fontSize: 10.5 }}>
+-                          {t('当前')}
+-                        </Badge>
+-                      ) : null}
+-                    </div>
+-                    <div className='m-t2 m-mono' style={{ fontSize: 11.5 }}>
+-                      {baseLabel(entry.base)}
+-                    </div>
+-                  </Button>
+-                  <Button size='icon-touch' variant='outline'
+-                    type='button'
+-                    className='m-icon-btn'
+-                    aria-label={t('编辑')}
+-                    onClick={() => startEdit(entry.id)}
+-                    style={{ width: 30, height: 30, boxShadow: 'none' }}
+-                  >
+-                    <Icon name='edit' />
+-                  </Button>
+-                  <Button size='icon-touch' variant='outline'
+-                    type='button'
+-                    className='m-icon-btn'
+-                    aria-label={t('删除')}
+-                    onClick={() => {
+-                      store.deleteServer(entry.id)
+-                      store.toast(t('已删除'))
+-                      void store.refresh(true)
+-                    }}
+-                    style={{ width: 30, height: 30, boxShadow: 'none', color: 'var(--m-danger)' }}
+-                  >
+-                    <Icon name='trash' />
+-                  </Button>
+-                </div>
+-              )
+-            })}
+-          </Card>
+-        )}
+-      </div>
+-
+-      <div className='m-section' style={{ paddingBottom: 8 }}>
+-        <Card className='m-card m-card-pad' style={{ fontSize: 11.5, color: 'var(--m-text-3)', lineHeight: 1.7 }}>
+-          {t('每台服务器的登录状态各自独立保存，切换后不用重新登录。地址改掉后需要重新登录。')}
+-        </Card>
+-      </div>
+-    </div>
+-  )
+-}
+diff --git a/desktop-tauri/mobile/src/pages/SettingsPage.tsx b/desktop-tauri/mobile/src/pages/SettingsPage.tsx
+index 3637108..eb11f0f 100644
+--- a/desktop-tauri/mobile/src/pages/SettingsPage.tsx
++++ b/desktop-tauri/mobile/src/pages/SettingsPage.tsx
+@@ -31,7 +31,7 @@ import { clientIdentificationApi } from '../api/client-identification'
+  * —— 摆出来只会让人误改。
+  */
+ export function SettingsPage() {
+-  const { session, packaged, server, servers } = useStore()
++  const { session, packaged } = useStore()
+   const pwa = usePwa()
+   const [installing, setInstalling] = useState(false)
+   const [community, setCommunity] = useState(false)
+@@ -70,31 +70,6 @@ export function SettingsPage() {
+         actions={<IconButton name='refresh' label={t('刷新')} onClick={() => void store.refresh(true)} />}
+       />
+ 
+-      {/* 服务器：APK 才有（浏览器里地址就是当前 origin，没什么可配的） */}
+-      {packaged ? (
+-        <div className='m-section' style={{ marginTop: 0 }}>
+-          <SectionHead title={t('服务器')} />
+-          <Card className='m-card'>
+-            <Button size='default' variant='ghost' type='button' className='m-row h-auto min-h-[52px] w-full justify-start rounded-none border-0 px-3.5 py-3 text-left' onClick={() => store.push('servers')}>
+-              <span className='m-logo' style={{ background: 'var(--m-primary-soft)', borderColor: 'transparent', color: 'var(--m-primary)' }}>
+-                <Icon name='server' />
+-              </span>
+-              <div className='m-grow'>
+-                <div className='m-t1'>{server?.name || baseLabel(server?.base || '')}</div>
+-                <div className='m-t2 m-mono' style={{ fontSize: 11.5 }}>
+-                  {servers.length > 1
+-                    ? t('{n} 台可选 · 点此切换', { n: servers.length })
+-                    : t('点此添加或切换服务器')}
+-                </div>
+-              </div>
+-              <span className='m-chev'>
+-                <Icon name='chev' />
+-              </span>
+-            </Button>
+-          </Card>
+-        </div>
+-      ) : null}
+-
+       {/* 网关状态 */}
+       <div className='m-section' style={packaged ? undefined : { marginTop: 0 }}>
+         <Card className='m-card'>
 diff --git a/desktop-tauri/mobile/src/styles/mobile.css b/desktop-tauri/mobile/src/styles/mobile.css
 index 2349b92..5319e4a 100644
 --- a/desktop-tauri/mobile/src/styles/mobile.css
@@ -556,3 +1135,46 @@ index 3e2ded8..202a654 100644
          }
      }
  }
+diff --git a/desktop-tauri/ui-kit/src/feedback.tsx b/desktop-tauri/ui-kit/src/feedback.tsx
+index 93e9f16..b1b1f26 100644
+--- a/desktop-tauri/ui-kit/src/feedback.tsx
++++ b/desktop-tauri/ui-kit/src/feedback.tsx
+@@ -4,7 +4,7 @@ import { cn } from './lib/cn'
+ function Alert({ className, variant = 'default', ...props }: React.ComponentProps<'div'> & {
+   variant?: 'default' | 'destructive' | 'warning' | 'success'
+ }) {
+-  return <div data-slot='alert' role='alert' className={cn(
++  return <div data-slot='alert' data-tone={variant} role='alert' className={cn(
+     'rounded-md border px-3 py-2.5 text-[12.5px] leading-relaxed',
+     variant === 'default' && 'border-border bg-surface-2 text-subtle',
+     variant === 'destructive' && 'border-destructive-bd bg-destructive-soft text-destructive',
+diff --git a/desktop-tauri/ui-kit/styles/theme.css b/desktop-tauri/ui-kit/styles/theme.css
+index 49d0fba..a578fe2 100644
+--- a/desktop-tauri/ui-kit/styles/theme.css
++++ b/desktop-tauri/ui-kit/styles/theme.css
+@@ -479,3 +479,25 @@
+     --ui-focus-ring: 0 0 0 3px oklch(0.623 0.206 255.3 / 30%);
+   }
+ }
++
++/* ── 提示条的文字色 ────────────────────────────────────────────
++   destructive / warning / success 三种提示条的底，是各自颜色的 10%~14%
++   淡色（`--ui-*-soft`），而文字原来直接用同一个颜色 —— 红字压淡红底，
++   深色主题下几乎看不出（那层 soft 是「本色 14% 叠在深色表面」上，出来的
++   是暗红，正文字号的 12.5px 根本读不动）。
++
++   这里把文字色往**正文色**压一档：浅色主题的正文接近黑，于是红变深；
++   深色主题的正文接近白，于是红变浅。同一个表达式，两种主题各自往正确
++   的方向走，不用为每套主题各写一遍。
++
++   放在 theme.css 而不是组件里，是因为它要用 `--ui-foreground`，那个值
++   随 `data-theme` 变；写在组件的内联样式里就固定住了。 */
++[data-slot='alert'][data-tone='destructive'] {
++  color: color-mix(in srgb, var(--ui-destructive) 68%, var(--ui-foreground));
++}
++[data-slot='alert'][data-tone='warning'] {
++  color: color-mix(in srgb, var(--ui-warning) 68%, var(--ui-foreground));
++}
++[data-slot='alert'][data-tone='success'] {
++  color: color-mix(in srgb, var(--ui-success) 68%, var(--ui-foreground));
++}
