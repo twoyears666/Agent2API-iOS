@@ -552,6 +552,84 @@ index a8da7bd..8e37eb4 100644
 -    );
 +    agent2api_providers::run_cli();
  }
+diff --git a/crates/providers/src/providers/accio/endpoints.rs b/crates/providers/src/providers/accio/endpoints.rs
+index 3a66899..b7ef56b 100644
+--- a/crates/providers/src/providers/accio/endpoints.rs
++++ b/crates/providers/src/providers/accio/endpoints.rs
+@@ -254,7 +254,7 @@ pub fn api_headers(region: Region) -> Vec<(String, String)> {
+         ("Accept-Language".to_string(), ACCEPT_LANGUAGE.to_string()),
+         ("x-language".to_string(), ACCEPT_LANGUAGE.to_string()),
+         ("x-platform".to_string(), "desktop".to_string()),
+-        ("x-os".to_string(), std::env::consts::OS.to_string()),
++        ("x-os".to_string(), crate::providers::emulated_os().to_string()),
+         (
+             "x-app-version".to_string(),
+             env_text("ACCIO_APP_VERSION").unwrap_or_else(|| DEFAULT_APP_VERSION.to_string()),
+diff --git a/crates/providers/src/providers/antigravity/endpoints.rs b/crates/providers/src/providers/antigravity/endpoints.rs
+index 655c142..0d6a6fa 100644
+--- a/crates/providers/src/providers/antigravity/endpoints.rs
++++ b/crates/providers/src/providers/antigravity/endpoints.rs
+@@ -181,7 +181,8 @@ pub fn version() -> String {
+ 
+ /// 按当前操作系统给 UA 的平台串（Manager `constants.rs` 逐字）。
+ pub fn platform_info() -> &'static str {
+-    match std::env::consts::OS {
++    // iOS 必须走 macos 分支，否则 UA 会自称 Linux（见 emulated_os 的说明）
++    match crate::providers::emulated_os() {
+         "macos" => "Macintosh; Intel Mac OS X 10_15_7",
+         "windows" => "Windows NT 10.0; Win64; x64",
+         _ => "X11; Linux x86_64",
+diff --git a/crates/providers/src/providers/doubaowork/client.rs b/crates/providers/src/providers/doubaowork/client.rs
+index 18c64b7..4d165d3 100644
+--- a/crates/providers/src/providers/doubaowork/client.rs
++++ b/crates/providers/src/providers/doubaowork/client.rs
+@@ -58,7 +58,13 @@ fn local_state() -> Option<PathBuf> {
+                 .join("Local State"),
+         );
+     }
+-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
++    // iOS 上不存在桌面客户端的本地数据目录（沙盒里也没有 XDG 路径）。
++    // 明确返回 None，上层据此提示「未检测到本地客户端」。
++    #[cfg(target_os = "ios")]
++    {
++        None
++    }
++    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
+     {
+         let base = std::env::var_os("XDG_CONFIG_HOME")
+             .map(PathBuf::from)
+diff --git a/crates/providers/src/providers/doubaowork/cookies_db.rs b/crates/providers/src/providers/doubaowork/cookies_db.rs
+index 25cb3bd..7a88ec4 100644
+--- a/crates/providers/src/providers/doubaowork/cookies_db.rs
++++ b/crates/providers/src/providers/doubaowork/cookies_db.rs
+@@ -56,7 +56,13 @@ fn user_data_dir() -> Option<PathBuf> {
+                 .join("DoubaoWork"),
+         );
+     }
+-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
++    // iOS 上不存在桌面客户端的本地数据目录（沙盒里也没有 XDG 路径）。
++    // 明确返回 None，上层据此提示「未检测到本地客户端」。
++    #[cfg(target_os = "ios")]
++    {
++        None
++    }
++    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
+     {
+         let base = std::env::var_os("XDG_CONFIG_HOME")
+             .map(PathBuf::from)
+diff --git a/crates/providers/src/providers/doubaowork/prompt.rs b/crates/providers/src/providers/doubaowork/prompt.rs
+index 64741b5..d7f7593 100644
+--- a/crates/providers/src/providers/doubaowork/prompt.rs
++++ b/crates/providers/src/providers/doubaowork/prompt.rs
+@@ -205,7 +205,7 @@ pub fn payload(
+             Some("max") => Some(7),
+             _ => return Err(unsupported("豆包工作不支持该思考档位")),
+         };
+-        let task = json!({"action":0,"thread_local_message_id":[id],"client_option":{"enable_sandbox":false,"os":std::env::consts::OS,"shared_folder_path":[]},"runtime_type":2,"agent_task_param":{"runtime_type":2},"agent_task_param_change":{"runtime_changed":true,"device_changed":false,"sandbox_auth_type_changed":false},"need_modify_conversation":false,"task_input_json":"{\"project_context\":{}}"});
++        let task = json!({"action":0,"thread_local_message_id":[id],"client_option":{"enable_sandbox":false,"os":crate::providers::emulated_os(),"shared_folder_path":[]},"runtime_type":2,"agent_task_param":{"runtime_type":2},"agent_task_param_change":{"runtime_changed":true,"device_changed":false,"sandbox_auth_type_changed":false},"need_modify_conversation":false,"task_input_json":"{\"project_context\":{}}"});
+         result["option"]["agent_mode"] = json!(model.agent_mode);
+         result["option"]["model_config"] =
+             json!({"model_item_key":model.id,"model_extra_params":model.extra});
 diff --git a/crates/providers/src/providers/kiro/local.rs b/crates/providers/src/providers/kiro/local.rs
 index baf0de8..3883f4a 100644
 --- a/crates/providers/src/providers/kiro/local.rs
@@ -573,6 +651,42 @@ index baf0de8..3883f4a 100644
  pub async fn refresh_with_cli() -> Option<Credentials> {
      let executable = kiro_executable()?;
      let mut command = tokio::process::Command::new(executable);
+diff --git a/crates/providers/src/providers/mod.rs b/crates/providers/src/providers/mod.rs
+index 9e8b146..c9a6baa 100644
+--- a/crates/providers/src/providers/mod.rs
++++ b/crates/providers/src/providers/mod.rs
+@@ -73,6 +73,31 @@ use agent2api_provider_sdk::BoxProvider;
+ /// 这个顺序就是 `init` 返回给网关的顺序，而网关的注册表按它排（同 `order`
+ /// 时）。加新家请加在**末尾** —— 插在中间会让存量用户的界面顺序变一下
+ /// （没有功能影响，但没必要动）。
++/// 对上游**自称**的操作系统。
++///
++/// ── 为什么 iOS 要报 macos ──────────────────────────────────
++/// 插件跑在 iOS 上，但它冒充的是各家桌面客户端：UA 的平台串、`x-os`
++/// 请求头、任务载荷里的 `os` 字段，都按桌面客户端的取值来。上游按这些
++/// 字段选行为，收到 `"ios"` 时多半不认识 —— 轻则指纹自相矛盾，重则直接
++/// 拒绝（`antigravity` 的 UA 更会把它映射成 `X11; Linux x86_64`，
++/// 与真实设备完全对不上）。
++///
++/// 而 iOS 与 macOS 同属 Darwin，插件走的就是 macOS 那条实现，所以对上游
++/// 自称 `macos` 是**如实**的：我们确实在跑 macOS 的代码路径。
++///
++/// 与 `plugin_host::rpc::target_triple()` 把 iOS 归到 `apple-darwin` 是
++/// 同一个判断的两种用途：一个给上游看，一个给插件 ABI 看。
++pub(crate) fn emulated_os() -> &'static str {
++    #[cfg(target_os = "ios")]
++    {
++        "macos"
++    }
++    #[cfg(not(target_os = "ios"))]
++    {
++        std::env::consts::OS
++    }
++}
++
+ pub fn registry() -> Vec<BoxProvider> {
+     let mut list: Vec<BoxProvider> = Vec::new();
+ 
 diff --git a/crates/providers/src/providers/qoder/risk.rs b/crates/providers/src/providers/qoder/risk.rs
 index 313c5a2..e352a2a 100644
 --- a/crates/providers/src/providers/qoder/risk.rs
@@ -602,3 +716,23 @@ index 313c5a2..e352a2a 100644
  }
  
  fn truncate(text: &str, limit: usize) -> String {
+diff --git a/crates/providers/src/providers/raccoon/desktop.rs b/crates/providers/src/providers/raccoon/desktop.rs
+index 19ebc7a..6c6a8cd 100644
+--- a/crates/providers/src/providers/raccoon/desktop.rs
++++ b/crates/providers/src/providers/raccoon/desktop.rs
+@@ -35,7 +35,14 @@ fn profile_roots(home: &Path) -> Vec<PathBuf> {
+     {
+         vec![home.join("Library/Application Support/office-raccoon")]
+     }
+-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
++    // iOS 上没有「桌面客户端的本地安装目录」这回事。返回空列表，
++    // 让上层报「找不到本地客户端」而不是去翻 $HOME/.config（Linux 桌面路径，
++    // 沙盒里也不存在，只会让错误信息更迷惑）。
++    #[cfg(target_os = "ios")]
++    {
++        Vec::new()
++    }
++    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "ios")))]
+     {
+         vec![configured_path(&["XDG_CONFIG_HOME"])
+             .unwrap_or_else(|| home.join(".config"))
