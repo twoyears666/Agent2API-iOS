@@ -15,8 +15,21 @@ import Foundation
 
  ── 为什么要同步起 ─────────────────────────────────────────
  界面第一帧就要 `fetch /api/…`，网关没起来时那一屏是满屏「无法连接网关」。
- 首次启动实测 ~850ms（开库 + 读配置 + 登记插件包 + 插件握手是异步的），
- 配一个启动图完全可接受；比让用户看到一屏错误好。
+ 首次启动实测 1~3 秒（开库 + 读配置 + 登记插件包），配一个启动图完全可接受；
+ 比让用户看到一屏错误好。
+
+ ── 日志为什么放 Documents ─────────────────────────────────
+ 设备上没有 Xcode 控制台，`NSLog` 与 Rust 的 `eprintln!` 都进虚无。而
+ 「网关没起来」恰恰只发生在最早期，界面上只会显示一句「网关没有启动」。
+ 所以：
+
+   · 日志写在 `Documents/Agent2API/gateway.log`；
+   · Swift 这一侧写启动参数、每次端口尝试、错误码与文案；
+   · Rust 那一侧（`[ios-host]` / `[Server]` / `[Plugin]`）写进**同一个文件**；
+   · `Info.plist` 开了 `UIFileSharingEnabled`，于是「文件」App 里能直接看到
+     「我的 iPhone → Agent2API」这个目录，把 gateway.log 拖出来就行。
+
+ 这样即使 Rust 在第一步就崩了，也能拿到「崩在哪一步、什么参数」。
  */
 @objc(GatewayBridge)
 public final class GatewayBridge: NSObject {
@@ -40,11 +53,52 @@ public final class GatewayBridge: NSObject {
         port == 0 ? nil : "http://127.0.0.1:\(port)"
     }
 
+    // MARK: - 日志
+
+    /// `Documents/Agent2API/gateway.log`
+    ///
+    /// 目录刻意与配置目录（Application Support）分开：Documents 会被 iCloud
+    /// 备份、也会出现在「文件」App 里，把数据库放进去既没必要也不安全。
+    static func logURL() -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("Agent2API", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("gateway.log")
+    }
+
+    /// 往同一个日志文件追加一行 Swift 侧记录。
+    ///
+    /// 用 `FileHandle` 追加而不是 `write(to:)`：后者会整份覆盖，
+    /// 而 Rust 那边正在往同一个文件里写。
+    private static func fileLog(_ message: String) {
+        NSLog("[Gateway] \(message)")
+        let url = logURL()
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let line = "[swift] \(formatter.string(from: Date())) \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: url) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        } else {
+            // 文件还不存在：第一次写就是这里建的。
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    // MARK: - 生命周期
+
     /// 起网关。幂等：已经在跑就直接返回。
     /// - Parameter packDirectory: 随包内置的插件包目录（含 pack.json），可为 nil。
     @discardableResult
     func start(packDirectory: String?) -> Bool {
         if agent2api_ios_running() == 1, port != 0 { return true }
+
+        let bundle = Bundle.main
+        let version = (bundle.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
+        let build = (bundle.infoDictionary?["CFBundleVersion"] as? String) ?? "?"
+        Self.fileLog("── App 启动 ── v\(version) (\(build)) \(UIDeviceInfo.summary)")
 
         // ── 配置目录 ────────────────────────────────────────────
         // 必须是沙盒内的可写路径。`Library/Application Support` 不会被
@@ -52,34 +106,52 @@ public final class GatewayBridge: NSObject {
         // 这里，备份体积会很难看）。
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let home = support.appendingPathComponent("Agent2API", isDirectory: true)
-        try? FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        } catch {
+            lastError = "建配置目录失败：\(error.localizedDescription)"
+            Self.fileLog("❌ \(lastError ?? "")")
+            return false
+        }
+
+        let logPath = Self.logURL().path
+        Self.fileLog("配置目录 \(home.path)")
+        Self.fileLog("插件包 \(packDirectory ?? "（无）")")
+        Self.fileLog("日志文件 \(logPath)")
 
         for candidate in Self.ports {
             let code = home.path.withCString { homePtr in
-                if let pack = packDirectory {
-                    return pack.withCString { packPtr in
-                        agent2api_ios_start(homePtr, packPtr, candidate)
+                logPath.withCString { logPtr in
+                    if let pack = packDirectory {
+                        return pack.withCString { packPtr in
+                            agent2api_ios_start(homePtr, packPtr, logPtr, candidate)
+                        }
                     }
+                    return agent2api_ios_start(homePtr, nil, logPtr, candidate)
                 }
-                return agent2api_ios_start(homePtr, nil, candidate)
             }
             if code == 0 {
                 port = candidate
                 lastError = nil
-                NSLog("[Gateway] 网关已启动 127.0.0.1:\(candidate)")
+                Self.fileLog("✅ 网关已启动 127.0.0.1:\(candidate)")
                 return true
             }
+
+            let reason = Self.readLastError() ?? "（Rust 没有给出原因）"
+            Self.fileLog("❌ 端口 \(candidate) 启动失败 code=\(code)：\(reason)")
+            lastError = reason
+
             // -4 = 端口被占：换下一个候选。其余错误换端口也没用，直接收工。
             if code != -4 { break }
         }
 
-        lastError = Self.readLastError() ?? "启动失败（未知原因）"
-        NSLog("[Gateway] 启动失败：\(lastError ?? "")")
+        Self.fileLog("网关最终没有起来：\(lastError ?? "未知")")
         return false
     }
 
     /// 停网关。App 被系统回收前调用；正常退到后台不必停（后台任务要继续跑）。
     func stop() {
+        Self.fileLog("请求停止网关")
         _ = agent2api_ios_stop()
         port = 0
     }
@@ -87,5 +159,19 @@ public final class GatewayBridge: NSObject {
     private static func readLastError() -> String? {
         guard let raw = agent2api_ios_last_error() else { return nil }
         return String(cString: raw)
+    }
+}
+
+/// 设备与系统版本：日志里带上，排查时能区分「某台机器」还是「某个系统版本」。
+private enum UIDeviceInfo {
+    static var summary: String {
+        let device = ProcessInfo.processInfo
+        // 不引 UIKit 的 UIDevice 也能拿到型号：sysctl 的 hw.machine。
+        var systemInfo = utsname()
+        uname(&systemInfo)
+        let machine = withUnsafeBytes(of: &systemInfo.machine) { raw in
+            String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        return "\(machine) iOS \(device.operatingSystemVersionString)"
     }
 }

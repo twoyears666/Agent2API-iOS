@@ -190,6 +190,20 @@ jobs:
           cp -R providers-pack/assets "$APP/pack/assets"
           ls "$APP"
 
+      - name: 打开 Documents 文件共享
+        working-directory: ${{ github.workspace }}
+        run: |
+          # 网关的日志写在 Documents/Agent2API/gateway.log。没有这两个键，
+          # Documents 在「文件」App 里根本看不到 —— 设备上就没法把日志导出来，
+          # 而「Rust 没起来」这种问题只能靠那份日志定位。
+          PLIST=gateway/desktop-tauri/mobile/ios/App/App/Info.plist
+          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$PLIST" \
+            || /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PLIST" \
+            || /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Print :LSSupportsOpeningDocumentsInPlace" "$PLIST"
+
       - name: 接进 Xcode 工程
         working-directory: ${{ github.workspace }}
         run: |

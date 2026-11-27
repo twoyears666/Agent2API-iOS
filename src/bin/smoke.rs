@@ -41,6 +41,10 @@ fn main() {
     // 每轮从干净目录起：注册表里残留上一轮的包会让「首次安装」这条路径测不到。
     let _ = std::fs::remove_dir_all(&home);
     let home_c = CString::new(home.to_string_lossy().as_bytes().to_vec()).expect("路径里有 NUL");
+    // 日志与真机一样走文件：冒烟要验证的正是「设备上拿不到控制台」那条路径，
+    // 所以本机也写文件，顺带确认文件通道本身可用。
+    let log_path = home.join("logs").join("gateway.log");
+    let log_c = CString::new(log_path.to_string_lossy().as_bytes().to_vec()).expect("路径里有 NUL");
     let pack_c = pack.as_ref().map(|dir| {
         let abs = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.into());
         CString::new(abs.to_string_lossy().as_bytes().to_vec()).expect("路径里有 NUL")
@@ -54,6 +58,7 @@ fn main() {
         agent2api_ios_host::agent2api_ios_start(
             home_c.as_ptr(),
             pack_c.as_ref().map_or(std::ptr::null(), |text| text.as_ptr()),
+            log_c.as_ptr(),
             port,
         )
     };
@@ -151,5 +156,18 @@ fn main() {
 
     let stopped = agent2api_ios_host::agent2api_ios_stop();
     println!("[smoke] stop={stopped}");
+
+    // 日志文件必须真的有内容 —— 设备上排查全靠它。
+    match std::fs::metadata(&log_path) {
+        Ok(meta) if meta.len() > 0 => println!("[smoke] ✅ 日志 {} 字节：{}", meta.len(), log_path.display()),
+        Ok(_) => {
+            eprintln!("[smoke] ❌ 日志文件是空的：{}", log_path.display());
+            std::process::exit(1);
+        }
+        Err(error) => {
+            eprintln!("[smoke] ❌ 读不到日志文件（{}）：{error}", log_path.display());
+            std::process::exit(1);
+        }
+    }
     println!("[smoke] 全部通过");
 }
