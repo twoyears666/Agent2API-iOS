@@ -39,6 +39,24 @@ jobs:
           rustup target add aarch64-apple-ios
           rustc --version && xcodebuild -version
 
+      - name: 给 rquickjs-sys 补 iOS 绑定
+        working-directory: ${{ github.workspace }}
+        run: |
+          # rquickjs-sys 没有 aarch64-apple-ios 的预生成绑定，而 `bindgen` 现生成的
+          # 版本会引用 QuickJS 内部的 static 符号（链接期 undefined）。
+          # 复用 darwin 那份：arm64 Apple、LP64、C 类型完全一致。
+          SRC=$(ls -d ~/.cargo/registry/src/*/rquickjs-sys-0.14.0 | head -1)
+          mkdir -p vendor
+          cp -R "$SRC" vendor/rquickjs-sys
+          cp vendor/rquickjs-sys/src/bindings/aarch64-apple-darwin.rs \
+             vendor/rquickjs-sys/src/bindings/aarch64-apple-ios.rs
+          cat >> gateway-3.6/desktop-tauri/src-tauri/Cargo.toml <<'TOML'
+
+[patch.crates-io]
+rquickjs-sys = { path = "../../../vendor/rquickjs-sys" }
+TOML
+          echo "已补 ios 绑定："; ls -la vendor/rquickjs-sys/src/bindings/aarch64-apple-ios.rs
+
       - name: 缓存 cargo
         uses: actions/cache@v4
         with:
