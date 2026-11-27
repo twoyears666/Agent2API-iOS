@@ -148,6 +148,16 @@ jobs:
           name: agent2api-web
           path: angent2api-ios/artifacts/web
 
+      - name: 安装 Node 依赖
+        working-directory: ${{ github.workspace }}/gateway/desktop-tauri/mobile
+        run: |
+          # 这一步不是为了构建 Web（产物在 web job 里出），而是因为
+          # `CapApp-SPM/Package.swift` 把 Capacitor 的各插件声明成**本地路径包**
+          # （`../../node_modules/@capacitor/app` 之类）。没有 node_modules，
+          # `xcodebuild` 在 Resolve Package Graph 阶段就报
+          # 「the folder "app" doesn't exist」并以 74 退出。
+          npm ci
+
       - name: 装工具
         run: |
           gem install xcodeproj --no-document
