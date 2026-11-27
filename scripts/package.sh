@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# 从同一个 .app 出三种安装包。
+#
+# ── 为什么三种能共用一份 .app ───────────────────────────────
+# 它们的差别只在「怎么签名、装到哪儿」，二进制本身完全一样：
+#   · ipa  未签名 zip，交给 AltStore / Sideloadly 用你自己的证书重签；
+#   · tipa 用 ldid 做 ad-hoc 签名后 zip，TrollStore 装上后自己再签一次；
+#   · deb  打进 /Applications，由越狱环境（rootless 或 rootful）加载。
+# 所以只编一次，避免三份产物行为不一致。
+set -euo pipefail
+
+APP_DIR="${1:?用法: package.sh <App.app> <版本号> <输出目录>}"
+VERSION="${2:?缺版本号}"
+OUT="${3:?缺输出目录}"
+BUNDLE_ID="${BUNDLE_ID:-com.agent2api.mobile}"
+
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+mkdir -p "$OUT"
+
+EXEC_NAME="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP_DIR/Info.plist")"
+echo "[pkg] bundle=${BUNDLE_ID} version=${VERSION} exe=${EXEC_NAME}"
+
+# ── 基本校验：漏了静态库或插件包，产物装上去就是「界面全红」 ──
+if [ ! -f "$APP_DIR/$EXEC_NAME" ]; then
+  echo "[pkg] ❌ .app 里没有可执行文件 $EXEC_NAME" >&2
+  exit 1
+fi
+if [ ! -d "$APP_DIR/pack" ]; then
+  echo "[pkg] ⚠️ .app 里没有 pack/ —— 装上去只有内置提供商，插件包不会生效" >&2
+fi
+# Rust 符号真的链进去了吗：没有它，Swift 调 agent2api_ios_start 会直接 crash
+if ! nm -gU "$APP_DIR/$EXEC_NAME" 2>/dev/null | grep -q agent2api_ios_start; then
+  echo "[pkg] ❌ 可执行文件里没有 agent2api_ios_start —— 静态库没链上" >&2
+  exit 1
+fi
+echo "[pkg] ✅ 静态库已链入"
+
+# ── ① ipa：不签名，用户自己重签 ────────────────────────────
+rm -rf "$OUT/Payload" && mkdir -p "$OUT/Payload"
+cp -R "$APP_DIR" "$OUT/Payload/"
+( cd "$OUT" && zip -qry "Agent2API-${VERSION}-unsigned.ipa" Payload )
+rm -rf "$OUT/Payload"
+echo "[pkg] ✅ ipa  $(du -h "$OUT/Agent2API-${VERSION}-unsigned.ipa" | cut -f1)"
+
+# ── ② tipa：ldid ad-hoc 签名 ───────────────────────────────
+if ! command -v ldid >/dev/null 2>&1; then
+  echo "[pkg] ❌ 没有 ldid（brew install ldid），出不了 tipa" >&2
+  exit 1
+fi
+rm -rf "$OUT/tipa" && mkdir -p "$OUT/tipa/Payload"
+cp -R "$APP_DIR" "$OUT/tipa/Payload/"
+# 主可执行文件与所有内嵌 Mach-O 都要签；漏一个，TrollStore 装上会闪退
+# （它加载未签名的 dylib 时内核直接拒绝）。
+find "$OUT/tipa/Payload" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 |
+  while IFS= read -r -d '' binary; do
+    if file -b "$binary" | grep -q 'Mach-O'; then
+      ldid -S "$binary"
+    fi
+  done
+( cd "$OUT/tipa" && zip -qry "../Agent2API-${VERSION}.tipa" Payload )
+rm -rf "$OUT/tipa"
+echo "[pkg] ✅ tipa $(du -h "$OUT/Agent2API-${VERSION}.tipa" | cut -f1)"
+
+# ── ③ deb：越狱安装 ────────────────────────────────────────
+python3 "$here/make-deb.py" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID"
+echo "[pkg] ✅ deb  $(du -h "$OUT/Agent2API-${VERSION}.deb" | cut -f1)"
+
+echo "[pkg] 产物："
+ls -lh "$OUT"/*.ipa "$OUT"/*.tipa "$OUT"/*.deb

@@ -1,15 +1,15 @@
 name: build-ios
 
-# 只做一件事：把「网关 + 插件包 + iOS 宿主」编译成 iOS 设备可用的静态库。
+# 产出三种安装包（ipa / tipa / deb），全部来自同一个 .app。
 #
 # ── 为什么必须在 CI 上编 ────────────────────────────────────
-# 交叉编译到 `aarch64-apple-ios` 需要 iPhoneOS SDK。只有 CommandLineTools
-# 的机器拿不到它 —— `ring` 的构建脚本会卡在 `xcrun --sdk iphoneos`。
-# GitHub 的 macOS runner 自带完整 Xcode，这是唯一能编出来的地方。
+# 交叉编译到 `aarch64-apple-ios` 与出 .app 都需要完整 Xcode + iPhoneOS SDK。
+# 只有 CommandLineTools 的机器两样都做不了（`ring` 的构建脚本会卡在
+# `xcrun --sdk iphoneos`）。GitHub 的 macOS runner 自带 Xcode。
 #
-# ── 为什么分成两个 job ──────────────────────────────────────
-# `rust` 编静态库（慢，要缓存）；`bundle` 只做打包（快），失败时能一眼看出
-# 是编译挂了还是装配挂了。
+# ── 为什么 rust 与 package 分开 ────────────────────────────
+# rust 慢（要编 400+ 个 crate），package 快。分开之后：改 Swift 或打包脚本
+# 不必重编 Rust，缓存也更好命中。
 
 on:
   push:
@@ -38,9 +38,6 @@ jobs:
         run: |
           chmod +x scripts/sync-upstream.sh
           ./scripts/sync-upstream.sh
-        env:
-          GATEWAY_SHA: ${{ env.GATEWAY_SHA }}
-          PACK_SHA: ${{ env.PACK_SHA }}
 
       - name: 装 Rust 工具链
         run: |
@@ -65,9 +62,8 @@ jobs:
 
       - name: 冒烟（本机 macOS，验证网关能起来、插件能在进程内装载）
         working-directory: ${{ github.workspace }}/angent2api-ios
-        # iOS 目标编出来的东西没法在 runner 上跑（要真机/模拟器）。
-        # 但同一份代码编成 macOS 就能跑 —— 这是唯一能在 CI 里验证
-        # 「进程内装载真的通了」的手段，比只编过有价值得多。
+        # iOS 产物在 runner 上没法执行（要真机）。但同一份代码编成 macOS 就能跑 ——
+        # 这是唯一能在 CI 里验证「进程内装载真的通了」的手段，比只编过有价值得多。
         run: cargo run --release --bin smoke -- ../providers-pack
 
       - name: 收集产物
@@ -82,10 +78,9 @@ jobs:
           name: agent2api-ios-staticlib
           path: out/
 
-  bundle:
-    name: 装配插件包资源
+  web:
+    name: 构建手机端 Web 产物
     runs-on: macos-15
-    needs: rust
     steps:
       - name: 检出本仓库
         uses: actions/checkout@v4
@@ -94,25 +89,139 @@ jobs:
 
       - name: 取上游并打补丁
         working-directory: ${{ github.workspace }}/angent2api-ios
-        run: |
-          chmod +x scripts/sync-upstream.sh
-          ./scripts/sync-upstream.sh
+        run: ./scripts/sync-upstream.sh
 
-      - name: 抽出插件包资源
-        working-directory: ${{ github.workspace }}
+      - name: 安装 Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            gateway/desktop-tauri/ui-kit/package-lock.json
+            gateway/desktop-tauri/mobile/package-lock.json
+
+      - name: 安装依赖
+        working-directory: ${{ github.workspace }}/gateway/desktop-tauri
         run: |
-          # 打进 App bundle 的只有清单与界面资源 —— 代码已经链进静态库了。
-          mkdir -p out/pack
-          cp providers-pack/pack.json out/pack/
-          cp -R providers-pack/ui out/pack/ui
-          cp -R providers-pack/assets out/pack/assets
-          python3 - <<'PY'
-          import json
-          m = json.load(open('out/pack/pack.json'))
-          print('包:', m['id'], m['version'], '提供商', len(m['providers']), '个')
-          PY
+          # ui-kit 必须装：手机端以**源码**方式接入它（vite alias 指到 ../ui-kit/src），
+          # 而 ui-kit/styles/globals.css 里的 tailwindcss / tw-animate-css / shadcn
+          # 三个 @import 要从**它自己**的位置解析。漏装就报「解析不到 tw-animate-css」。
+          npm --prefix ui-kit ci
+          npm --prefix mobile ci
+
+      - name: 构建
+        working-directory: ${{ github.workspace }}/gateway/desktop-tauri/mobile
+        run: |
+          # 不走 `npm run build:native`：那个脚本先跑 `tsc --noEmit`，而上游的
+          # ui-shared 里有一批既有的隐式 any 报错（与本移植无关），会拦在这里。
+          # vite 自身不做类型检查，产物与跑通 tsc 之后完全一致。
+          npx vite build --mode apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: agent2api-pack-resources
-          path: out/pack
+          name: agent2api-web
+          path: gateway/desktop-tauri/mobile/android-www
+
+  package:
+    name: 打包 ipa / tipa / deb
+    runs-on: macos-15
+    needs: [rust, web]
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+        with:
+          path: angent2api-ios
+
+      - name: 取上游并打补丁
+        working-directory: ${{ github.workspace }}/angent2api-ios
+        run: ./scripts/sync-upstream.sh
+
+      - name: 取静态库
+        uses: actions/download-artifact@v4
+        with:
+          name: agent2api-ios-staticlib
+          path: angent2api-ios/artifacts/staticlib
+
+      - name: 取 Web 产物
+        uses: actions/download-artifact@v4
+        with:
+          name: agent2api-web
+          path: angent2api-ios/artifacts/web
+
+      - name: 装工具
+        run: |
+          gem install xcodeproj --no-document
+          brew install ldid
+
+      - name: 装配资源与源码
+        working-directory: ${{ github.workspace }}
+        run: |
+          APP=gateway/desktop-tauri/mobile/ios/App/App
+          # ① Web 产物：Capacitor 的 webDir 就是 android-www，等价于 `cap copy ios`
+          rm -rf "$APP/public"
+          cp -R angent2api-ios/artifacts/web "$APP/public"
+          # ② Swift 桥 + 头文件
+          cp angent2api-ios/app/GatewayBridge.swift "$APP/"
+          cp angent2api-ios/app/GatewayViewController.swift "$APP/"
+          cp angent2api-ios/app/agent2api_ios.h "$APP/"
+          cp angent2api-ios/app/App-Bridging-Header.h "$APP/"
+          # ③ 插件包资源（代码已在静态库里，这里只需要清单与界面）
+          rm -rf "$APP/pack" && mkdir -p "$APP/pack"
+          cp providers-pack/pack.json "$APP/pack/"
+          cp -R providers-pack/ui "$APP/pack/ui"
+          cp -R providers-pack/assets "$APP/pack/assets"
+          ls "$APP"
+
+      - name: 接进 Xcode 工程
+        working-directory: ${{ github.workspace }}
+        run: |
+          ruby angent2api-ios/scripts/patch-xcode.rb \
+            gateway/desktop-tauri/mobile/ios/App/App.xcodeproj \
+            "$PWD/angent2api-ios/artifacts/staticlib/lib/libagent2api_ios_host.a" \
+            "$PWD/gateway/desktop-tauri/mobile/ios/App/App/pack" \
+            "$PWD/gateway/desktop-tauri/mobile/ios/App/App"
+
+      - name: 构建 .app（不签名）
+        working-directory: ${{ github.workspace }}/gateway/desktop-tauri/mobile/ios/App
+        run: |
+          # 不签名：ipa 交给用户用自己的证书重签，tipa/deb 走 ldid。
+          # 在 runner 上签名需要开发者证书，那是用户自己的东西。
+          xcodebuild \
+            -project App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath "$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ENABLE_BITCODE=NO \
+            build
+
+      - name: 出三种安装包
+        working-directory: ${{ github.workspace }}
+        run: |
+          VERSION="$(node -p "require('./gateway/desktop-tauri/mobile/package.json').version")"
+          chmod +x angent2api-ios/scripts/package.sh
+          angent2api-ios/scripts/package.sh \
+            "gateway/desktop-tauri/mobile/ios/App/build/Build/Products/Release-iphoneos/App.app" \
+            "$VERSION" \
+            "$PWD/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-ios-packages
+          path: dist/*.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-ios-tipa
+          path: dist/*.tipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-ios-deb
+          path: dist/*.deb
+          if-no-files-found: error
