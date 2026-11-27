@@ -24,11 +24,20 @@ import WebKit
  再装 `documentStart` 脚本并 reload 一次兜底。重载发生在本地，代价是一次
  白屏闪烁，远小于「一屏错误提示」。
 
+ ── 为什么继承 AppBridgeViewController 而不是 CAPBridgeViewController ──
+ 上游的 `Main.storyboard` 里那个控制器的 Custom Class 是
+ `AppBridgeViewController`，它负责注册 ImageSaver 插件（见
+ `ImageSaverPlugin.swift` 的 `capacitorDidLoad`）。直接继承
+ `CAPBridgeViewController` 并顶替掉那个类名，会把插件注册一起弄丢 ——
+ 表现是「保存助手图片」悄悄失效。
+ 所以这里继承它、只加网关启动，`capacitorDidLoad` 沿父类走。
+
  ── 怎么接进工程 ───────────────────────────────────────────
- `Main.storyboard` 里那个 `CAPBridgeViewController` 的 Custom Class 改成
- `GatewayViewController`（见 app/README.md）。
+ CI 会 `sed` 掉 `Main.storyboard` 里的 `AppBridgeViewController` →
+ `GatewayViewController`（见 .github/workflows/build-ios.yml）。
+ 手工接入时同样改这一处 Custom Class。
  */
-final class GatewayViewController: CAPBridgeViewController {
+final class GatewayViewController: AppBridgeViewController {
 
     override func viewDidLoad() {
         // ① 先把网关拉起来（阻塞约 1 秒，首次启动会开库、读配置、登记插件包）

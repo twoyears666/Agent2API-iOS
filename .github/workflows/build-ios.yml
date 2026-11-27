@@ -204,6 +204,19 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :LSSupportsOpeningDocumentsInPlace" "$PLIST"
 
+      - name: 换掉 Storyboard 里的控制器
+        working-directory: ${{ github.workspace }}
+        run: |
+          # 上游 Storyboard 里的 Custom Class 是 AppBridgeViewController。
+          # 不改这一行，GatewayViewController 就永远不会被实例化 ——
+          # 表现正是「网关没启动」，而代码明明都链进去了。
+          SB=gateway/desktop-tauri/mobile/ios/App/App/Base.lproj/Main.storyboard
+          before="$(grep -c 'customClass="AppBridgeViewController"' "$SB")"
+          sed -i '' 's/customClass="AppBridgeViewController"/customClass="GatewayViewController"/' "$SB"
+          after="$(grep -c 'customClass="GatewayViewController"' "$SB")"
+          echo "替换前 $before 处，替换后 $after 处"
+          test "$after" -ge 1
+
       - name: 接进 Xcode 工程
         working-directory: ${{ github.workspace }}
         run: |
