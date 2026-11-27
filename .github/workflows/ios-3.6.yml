@@ -45,7 +45,11 @@ jobs:
           # rquickjs-sys 没有 aarch64-apple-ios 的预生成绑定，而 `bindgen` 现生成的
           # 版本会引用 QuickJS 内部的 static 符号（链接期 undefined）。
           # 复用 darwin 那份：arm64 Apple、LP64、C 类型完全一致。
+          # 先把依赖拉下来：这一步之前 cargo 还没跑过，registry 的 src/ 是空的，
+          # 直接 ls 会找不到 crate 源码。
+          ( cd gateway-3.6/desktop-tauri/src-tauri && cargo fetch -q )
           SRC=$(ls -d ~/.cargo/registry/src/*/rquickjs-sys-0.14.0 | head -1)
+          test -n "$SRC" || { echo "::error::registry 里找不到 rquickjs-sys-0.14.0"; exit 1; }
           mkdir -p vendor
           cp -R "$SRC" vendor/rquickjs-sys
           cp vendor/rquickjs-sys/src/bindings/aarch64-apple-darwin.rs \
