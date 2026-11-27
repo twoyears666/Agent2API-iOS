@@ -69,5 +69,5 @@ jobs:
         run: |
           cargo test -p agent2api-server --lib wasm::compilation -- --test-threads=1 --nocapture \
             2>&1 | tee /tmp/pulley.log
-          grep -q '后端=pulley' /tmp/pulley.log || { echo "::error::解释器后端没有被选中"; exit 1; }
+          grep -qE '后端="?pulley' /tmp/pulley.log || { echo "::error::解释器后端没有被选中"; exit 1; }
           echo "✅ 解释器后端可用：引擎建起来、空模块编译并实例化成功"
