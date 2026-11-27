@@ -17,7 +17,7 @@ index 2450677..6658b35 100644
  # Qoder 国际版签到的 UMID 组件安装（providers/qoder/risk.rs）：官方 qodercli
  # npm 包是 .tgz（gzip + tar），解出内嵌的 runtime-info 二进制。flate2 已在
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-index 1485e99..4025f6b 100644
+index 1485e99..3afae4a 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 @@ -10,7 +10,35 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
@@ -107,7 +107,7 @@ index 1485e99..4025f6b 100644
              .memory_reservation(MAX_WASM_MEMORY_BYTES as u64).memory_guard_size(64 * 1024);
          let mut fallback = config.clone();
          let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
-@@ -103,3 +168,38 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+@@ -103,3 +168,49 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
          Ok((module, digest))
      }).await.map_err(|_| "Wasm 编译任务中断".to_string())?
  }
@@ -133,10 +133,21 @@ index 1485e99..4025f6b 100644
 +        // 所以这个测试必须在 --test-threads=1 下跑（见模块文档）。
 +        let engine = super::engine().expect("引擎应能用当前配置建起来");
 +        let module = wasmtime::Module::new(&engine, EMPTY_MODULE).expect("空模块应能编译");
-+        // 实例化会走 async fiber 与 fuel 计量，正是最容易在解释器后端炸的两处
++        // 实例化会走 async fiber 与 fuel 计量，正是最容易在解释器后端炸的两处。
++        // 注意：引擎开了 async_support，实例化**必须**用异步版本 ——
++        // 同步的 `Instance::new` 会直接 panic：
++        //   `must use async instantiation when async support is enabled`
 +        let mut store = wasmtime::Store::new(&engine, ());
 +        store.set_fuel(1_000_000).expect("应能设置 fuel");
-+        wasmtime::Instance::new(&mut store, &module, &[]).expect("空模块应能实例化");
++        let runtime = tokio::runtime::Builder::new_current_thread()
++            .enable_all()
++            .build()
++            .expect("应能建一个最小运行时");
++        runtime.block_on(async {
++            wasmtime::Instance::new_async(&mut store, &module, &[])
++                .await
++                .expect("空模块应能实例化");
++        });
 +        println!(
 +            "[wasm] 后端={:?} 分配策略={} wasm栈={} async栈={:?}",
 +            std::env::var("AGENT2API_WASM_STRATEGY").unwrap_or_else(|_| "cranelift(默认)".into()),
