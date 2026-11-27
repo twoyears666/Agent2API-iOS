@@ -94,6 +94,37 @@ public final class GatewayBridge: NSObject {
     @discardableResult
     func start(packDirectory: String?) -> Bool {
         if agent2api_ios_running() == 1, port != 0 { return true }
+        // ── 为什么另起一条线程 ──────────────────────────────────
+        // iOS 主线程的栈只有 1 MB（macOS 是 8 MB）。`ServerState::bootstrap`
+        // 那一串调用里，配置快照、serde 反序列化、SQLite 的 C 栈帧叠起来不小，
+        // 在主线程上跑有栈溢出风险 —— 而栈溢出的表现是**进程直接没了**，
+        // 日志最多留下开头那一行，正是最难查的形态。
+        // 起一条 8 MB 栈的线程，顺便把「阻塞主线程」这件事也挡在外面。
+        return Self.onLargeStack { self.startNow(packDirectory: packDirectory) }
+    }
+
+    /// 在一条 8 MB 栈的独立线程上跑，等它结束。
+    ///
+    /// 调用方（`viewDidLoad`）确实要等 —— 界面第一帧就要 fetch，网关没起来
+    /// 就是一屏错误。但等的是**另一条线程**，主线程只是挂起，不占 Rust 的栈。
+    private static func onLargeStack(_ body: @escaping () -> Bool) -> Bool {
+        let done = DispatchSemaphore(value: 0)
+        // 用 class 装箱，避免闭包捕获 var 的并发告警
+        final class Box { var value = false }
+        let box = Box()
+        let thread = Thread {
+            box.value = body()
+            done.signal()
+        }
+        thread.stackSize = 8 * 1024 * 1024
+        thread.name = "agent2api-gateway-start"
+        thread.start()
+        done.wait()
+        return box.value
+    }
+
+    /// `start` 的本体（在 8 MB 栈的线程上执行）。
+    private func startNow(packDirectory: String?) -> Bool {
 
         let bundle = Bundle.main
         let version = (bundle.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"

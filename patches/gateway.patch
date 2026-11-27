@@ -1,5 +1,5 @@
 diff --git a/desktop-tauri/mobile/src/App.tsx b/desktop-tauri/mobile/src/App.tsx
-index ed1fbc4..2045039 100644
+index ed1fbc4..274da6d 100644
 --- a/desktop-tauri/mobile/src/App.tsx
 +++ b/desktop-tauri/mobile/src/App.tsx
 @@ -1,5 +1,5 @@
@@ -25,7 +25,7 @@ index ed1fbc4..2045039 100644
    checkin: { title: t('签到中心'), component: CheckinPage },
    plugins: { title: t('网关插件'), component: PluginsPage },
  }
-@@ -70,11 +68,13 @@ export function App() {
+@@ -70,11 +68,18 @@ export function App() {
    // 助手页自己滚动对话区，外层不再创建第二个滚动容器。
    const fillHeight = state.route.screen === 'assistant'
    /**
@@ -40,10 +40,15 @@ index ed1fbc4..2045039 100644
     */
 -  const needsServer = state.packaged && !state.server
 +  const needsGateway = state.packaged && !state.server
++  // 原生注入的失败原因（没有就是 undefined）
++  const gatewayError =
++    typeof window === 'undefined'
++      ? ''
++      : ((window as Window & { __A2A_GATEWAY_ERROR__?: unknown }).__A2A_GATEWAY_ERROR__ as string | undefined) || ''
  
    useEffect(() => {
      bootstrapTheme()
-@@ -140,15 +140,19 @@ export function App() {
+@@ -140,15 +145,30 @@ export function App() {
  
    useEffect(() => {
      // 页面标题跟着当前页走（PWA 里影响任务切换器的显示）
@@ -63,6 +68,17 @@ index ed1fbc4..2045039 100644
 +          <div className='m-page' style={{ padding: '22px 18px' }}>
 +            <Alert variant='destructive'>
 +              {t('网关没有启动。请从后台完全退出 App 后重新打开。')}
++              {/*
++                原生侧把 Rust 给出的失败原因注进这个全局（见
++                ios/app/GatewayViewController.swift）。显示出来是为了让用户
++                截个图就能把问题说清楚 —— 否则「没有启动」这四个字什么都不是，
++                还得去导日志才能知道是开库失败还是端口被占。
++              */}
++              {gatewayError ? (
++                <div className='m-mono' style={{ marginTop: 8, fontSize: 11, lineHeight: 1.6, wordBreak: 'break-word' }}>
++                  {gatewayError}
++                </div>
++              ) : null}
 +            </Alert>
 +          </div>
          </div>

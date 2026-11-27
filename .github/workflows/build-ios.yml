@@ -204,18 +204,27 @@ jobs:
           /usr/libexec/PlistBuddy -c "Print :UIFileSharingEnabled" "$PLIST"
           /usr/libexec/PlistBuddy -c "Print :LSSupportsOpeningDocumentsInPlace" "$PLIST"
 
-      - name: 换掉 Storyboard 里的控制器
+      - name: 换掉根控制器
         working-directory: ${{ github.workspace }}
         run: |
-          # 上游 Storyboard 里的 Custom Class 是 AppBridgeViewController。
-          # 不改这一行，GatewayViewController 就永远不会被实例化 ——
-          # 表现正是「网关没启动」，而代码明明都链进去了。
-          SB=gateway/desktop-tauri/mobile/ios/App/App/Base.lproj/Main.storyboard
-          before="$(grep -c 'customClass="AppBridgeViewController"' "$SB")"
-          sed -i '' 's/customClass="AppBridgeViewController"/customClass="GatewayViewController"/' "$SB"
-          after="$(grep -c 'customClass="GatewayViewController"' "$SB")"
-          echo "替换前 $before 处，替换后 $after 处"
+          # ── 根控制器是**代码**建的，不是 Storyboard ──────────────
+          # 上游的 SceneDelegate 里写死了：
+          #     window?.rootViewController = AppBridgeViewController()
+          # Storyboard 里虽然也有一个 AppBridgeViewController，但那条路径
+          # 根本不会被执行。所以只改 Storyboard 是白改 —— 实例化的仍是父类，
+          # GatewayViewController 的 viewDidLoad 一次都没跑过，
+          # 表现就是「网关没启动、连日志都没有」（第一行日志就在那里写）。
+          SD=gateway/desktop-tauri/mobile/ios/App/App/SceneDelegate.swift
+          before="$(grep -c 'rootViewController = AppBridgeViewController()' "$SD")"
+          sed -i '' 's/rootViewController = AppBridgeViewController()/rootViewController = GatewayViewController()/' "$SD"
+          after="$(grep -c 'rootViewController = GatewayViewController()' "$SD")"
+          echo "SceneDelegate: 替换前 $before 处，替换后 $after 处"
           test "$after" -ge 1
+
+          # Storyboard 那条路虽然不执行，也一并改掉 —— 万一以后有人把
+          # SceneDelegate 换回 Storyboard 驱动，不至于又静默失效。
+          SB=gateway/desktop-tauri/mobile/ios/App/App/Base.lproj/Main.storyboard
+          sed -i '' 's/customClass="AppBridgeViewController"/customClass="GatewayViewController"/' "$SB" || true
 
       - name: 接进 Xcode 工程
         working-directory: ${{ github.workspace }}

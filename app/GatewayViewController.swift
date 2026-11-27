@@ -51,14 +51,28 @@ final class GatewayViewController: AppBridgeViewController {
     }
 
     private func injectGatewayAddress() {
+        guard let webView else { return }
+
+        // ── 起不来时：把原因也注进去 ────────────────────────────
+        // 界面的 `builtinServer()` 会返回 nil，落到「网关没有启动」那一屏。
+        // 但「没有启动」这四个字对排查毫无用处 —— 真正的原因（错误码 +
+        // 文案）只有 Rust 知道。所以一并注入，让那一屏直接显示出来：
+        // 用户截个图就够，不必去导日志。
         guard let base = GatewayBridge.shared.baseURL else {
-            // 起不来时不注入：界面的 `builtinServer()` 返回 nil，会落到
-            // 「请配置服务器」页 —— 那是用户唯一还能操作的地方（可以连别的网关）。
-            NSLog("[Gateway] 未启动，界面将显示服务器配置页")
+            let reason = GatewayBridge.shared.lastError ?? "（Rust 没有给出原因）"
+            let escaped = reason
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "'", with: "\\'")
+                .replacingOccurrences(of: "\n", with: " ")
+            let source = "window.__A2A_GATEWAY_ERROR__ = '\(escaped)';"
+            webView.evaluateJavaScript(source, completionHandler: nil)
+            let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
+            webView.configuration.userContentController.addUserScript(script)
+            NSLog("[Gateway] 未启动：\(reason)")
             return
         }
+
         let source = "window.__A2A_LOCAL_GATEWAY__ = '\(base)';"
-        guard let webView else { return }
 
         // 首帧：尽量在页面脚本执行前塞进去
         webView.evaluateJavaScript(source, completionHandler: nil)
