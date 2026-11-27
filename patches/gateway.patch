@@ -381,6 +381,30 @@ index be77dd1..1dcba71 100644
        </div>
  
        <div
+diff --git a/desktop-tauri/mobile/src/pages/PluginsPage.tsx b/desktop-tauri/mobile/src/pages/PluginsPage.tsx
+index f62a31c..73bf144 100644
+--- a/desktop-tauri/mobile/src/pages/PluginsPage.tsx
++++ b/desktop-tauri/mobile/src/pages/PluginsPage.tsx
+@@ -108,7 +108,18 @@ export function PluginsPage() {
+         <Card className='m-card m-card-pad'>
+           <div className='m-ck-title'>{server?.name || server?.base || t('当前网关')}</div>
+           <p className='m-ck-note'>{t('安装、更新与启停均作用在这台网关上。插件平台由网关决定，与手机系统无关。')}</p>
+-          {payload ? <p className='m-ck-note m-mono'>{payload.target}</p> : null}
++          {payload ? (
++            // 三元组是给机器看的（aarch64-apple-darwin），用户该看到真实平台。
++            // iOS 上三元组归到 Darwin（插件没有 iOS 专用构建），所以机型与
++            // 系统版本单独由 platform 带过来，这里拼一行给人读。
++            <p className='m-ck-note' title={`${t('平台三元组')}: ${payload.target}`}>
++              {payload.platform
++                ? [payload.platform.os, payload.platform.arch, payload.platform.version]
++                    .filter(Boolean)
++                    .join(' · ')
++                : payload.target}
++            </p>
++          ) : null}
+           <div className='m-ck-actions'>
+             <Button size='sm' variant='outline' disabled={Boolean(busy)} onClick={() => void refresh()}>{busy === 'catalog' ? t('读取中…') : t('刷新插件仓库')}</Button>
+             <Button size='sm' variant='outline' disabled={Boolean(busy)} onClick={() => void check()}>{busy === 'check' ? t('检查中…') : t('检查更新')}</Button>
 diff --git a/desktop-tauri/mobile/src/pages/ServersPage.tsx b/desktop-tauri/mobile/src/pages/ServersPage.tsx
 deleted file mode 100644
 index 9e53104..0000000
@@ -912,6 +936,26 @@ index 1a9df65..2e88b3c 100644
  dependencies = [
   "base64 0.22.1",
   "serde",
+diff --git a/desktop-tauri/src-tauri/server/src/server/api/plugins.rs b/desktop-tauri/src-tauri/server/src/server/api/plugins.rs
+index 618a961..3744475 100644
+--- a/desktop-tauri/src-tauri/server/src/server/api/plugins.rs
++++ b/desktop-tauri/src-tauri/server/src/server/api/plugins.rs
+@@ -17,6 +17,15 @@ pub(crate) const MAX_PACK_UPLOAD_BYTES: usize = MAX_PACK_BASE64_BYTES + 1024 * 1
+ pub async fn list() -> Response {
+     let mut result = plugin_host::management_snapshot();
+     result["target"] = json!(plugin_host::host_target());
++    // 界面显示用：`target` 是给机器看的三元组（`aarch64-apple-darwin`），
++    // 用户在 iPad 上该看到的是「iOS · arm64 · iPad14,6 · 16.1.1」。
++    // iOS 上三元组归到 Darwin（插件没有 iOS 专用构建），但系统信息是真实的 ——
++    // 见 plugin_host::rpc::target_triple() 与 system_info::os_version() 的说明。
++    result["platform"] = json!({
++        "os": crate::server::core::system_info::os(),
++        "arch": crate::server::core::system_info::arch_label(),
++        "version": crate::server::core::system_info::os_version(),
++    });
+     result["protocol"] = json!(agent2api_provider_protocol::PROTOCOL_VERSION);
+     result["maxPackBytes"] = json!(MAX_PACK_BYTES);
+     result["pluginsDir"] = json!(plugin_host::plugins_dir_display());
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
 index 9d1c424..f0a08fb 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
@@ -1609,6 +1653,20 @@ index 49d0fba..84b91af 100644
 +[data-slot='alert'][data-tone='success'] {
 +  color: color-mix(in srgb, var(--ui-success) 68%, var(--ui-foreground));
 +}
+diff --git a/desktop-tauri/ui-shared/plugins.ts b/desktop-tauri/ui-shared/plugins.ts
+index 4c3a7c5..8f4ceca 100644
+--- a/desktop-tauri/ui-shared/plugins.ts
++++ b/desktop-tauri/ui-shared/plugins.ts
+@@ -37,6 +37,9 @@ export type HostState = {
+ 
+ export type ReleasePlatform = {
+   target: string
++  /** 给人看的平台信息（`target` 是机器用的三元组）。iOS 上三元组归到 Darwin，
++   *  真实机型与系统版本在这里。 */
++  platform?: { os: string; arch: string; version: string }
+   size: number
+   url: string
+   current: boolean
 diff --git a/desktop-tauri/ui-shared/proxy-retirement-dialog.tsx b/desktop-tauri/ui-shared/proxy-retirement-dialog.tsx
 index 4e05d8b..10e7b5b 100644
 --- a/desktop-tauri/ui-shared/proxy-retirement-dialog.tsx
