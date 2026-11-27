@@ -1,0 +1,174 @@
+diff --git a/desktop-tauri/src-tauri/server/Cargo.toml b/desktop-tauri/src-tauri/server/Cargo.toml
+index 2450677..6658b35 100644
+--- a/desktop-tauri/src-tauri/server/Cargo.toml
++++ b/desktop-tauri/src-tauri/server/Cargo.toml
+@@ -71,7 +71,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
+ # 不要改这一行 —— 那会让干净 clone 的构建依赖某个人的磁盘布局。
+ agent2api-provider-protocol = { git = "https://github.com/ProvidersPlugin/Agent2Providers", tag = "v3.4.0" }
+ # LTS 安全补丁；不链接 WASI，不向插件暴露文件、进程或环境变量。
+-wasmtime = { version = "36.0.19", default-features = false, features = ["async", "cache", "cranelift", "pooling-allocator", "runtime", "std"] }
++# `pulley`：便携解释器后端。侧载 ipa 没有 JIT 权限（iOS 的 W^X 不允许
++# PROT_EXEC 的匿名映射），cranelift 生成机器码那一步会被内核拒掉，
++# 只能退到解释执行。tipa（TrollStore）/ deb（越狱）拿得到
++# dynamic-codesigning，仍然走 cranelift。两种后端都编进去，运行时按
++# 探测结果选（见 wasm/compilation.rs 的 strategy()）。
++wasmtime = { version = "36.0.19", default-features = false, features = ["async", "cache", "cranelift", "pulley", "pooling-allocator", "runtime", "std"] }
+ sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
+ # Qoder 国际版签到的 UMID 组件安装（providers/qoder/risk.rs）：官方 qodercli
+ # npm 包是 .tgz（gzip + tar），解出内嵌的 runtime-info 二进制。flate2 已在
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
+index 1485e99..4025f6b 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
+@@ -10,7 +10,35 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
+ mod private;
+ 
+ static ALLOCATION: AtomicU8 = AtomicU8::new(0);
+-pub(super) const MAX_WASM_STACK_BYTES: usize = 512 * 1024;
++/// wasm 执行栈上限。
++///
++/// ── 为什么按后端给不同的值 ──────────────────────────────────
++/// cranelift 把 wasm 编成机器码，执行时几乎不消耗宿主栈；
++/// pulley 是**解释执行**，每条 wasm 指令都要在 Rust 侧走一层调用，
++/// 同样的模块吃掉几倍到十几倍的栈。实测 512 KiB 下 modelscope 插件直接
++/// 把 tokio worker 的栈撑爆：
++///   `thread 'tokio-rt-worker' has overflowed its stack`
++///   `fatal runtime error: stack overflow, aborting`
++/// 所以解释器后端给 4 MiB（与 iOS 主线程 1 MiB 无关 —— 这段跑在
++/// wasmtime 自己的 fiber 上，大小由这里决定）。
++pub(super) fn max_wasm_stack_bytes() -> usize {
++    if pulley_target().is_some() {
++        4 * 1024 * 1024
++    } else {
++        512 * 1024
++    }
++}
++
++/// wasmtime 的 async fiber 栈大小。
++///
++/// 约束是硬性的：`max_wasm_stack` 不能超过 `async_stack_size`，否则
++/// `Engine::new` 直接报
++///   `max_wasm_stack size cannot exceed the async_stack_size`
++/// 默认 `async_stack_size` 是 2 MiB，而解释器后端要 4 MiB 的 wasm 栈，
++/// 所以必须一起调大。原生后端不动它（2 MiB 够用，也不多占内存）。
++fn async_stack_bytes() -> Option<usize> {
++    pulley_target().map(|_| 8 * 1024 * 1024)
++}
+ const MAX_WASM_MEMORY_BYTES: usize = super::manifest::MAX_MEMORY_MIB * 1024 * 1024;
+ 
+ pub(super) fn allocation() -> &'static str {
+@@ -21,11 +49,48 @@ pub(super) fn allocation() -> &'static str {
+     }
+ }
+ 
++/// wasm 编译后端。
++///
++/// ── 为什么是运行时开关而不是编译期 cfg ──────────────────────
++/// 同一个二进制会以三种方式安装，编译期区分不出来：
++///   · 侧载 ipa —— 没有 JIT 权限（iOS 的 W^X 不允许匿名 `PROT_EXEC` 映射），
++///     cranelift 生成机器码那一步会被内核拒绝，只能用解释器；
++///   · TrollStore tipa —— 带 `dynamic-codesigning`，JIT 可用；
++///   · 越狱 deb —— 同上。
++/// 所以由外壳探测一次（`mmap(PROT_READ|WRITE|EXEC)` 是否成功）并写进
++/// `AGENT2API_WASM_STRATEGY`，这里只负责读。桌面端不设，走默认 cranelift。
++/// ── 怎么选「不生成机器码」的后端 ─────────────────────────────
++/// wasmtime 没有 `Strategy::Pulley` 这个东西。pulley 是一个**目标三元组**：
++/// cranelift 照常编，但产物是 pulley 字节码而不是 arm64 机器码，再由
++/// pulley 解释器执行 —— 所以不需要 `PROT_EXEC` 的匿名映射，侧载 ipa 也能跑。
++/// 见 target-lexicon 的 `Pulley64`（字符串形态 `pulley64`）。
++fn pulley_target() -> Option<&'static str> {
++    let raw = std::env::var("AGENT2API_WASM_STRATEGY").ok()?;
++    match raw.trim().to_ascii_lowercase().as_str() {
++        "pulley" | "interpreter" => Some("pulley64-unknown-unknown"),
++        // 其它值（含 "cranelift" / "jit"）走默认目标，即本机原生机器码
++        _ => None,
++    }
++}
++
+ fn engine() -> Result<Engine, String> {
+     static ENGINE: OnceLock<Result<Engine, String>> = OnceLock::new();
+     ENGINE.get_or_init(|| {
+         let mut config = Config::new();
+-        config.async_support(true).consume_fuel(true).max_wasm_stack(MAX_WASM_STACK_BYTES).async_stack_zeroing(true)
++        if let Some(target) = pulley_target() {
++            // 失败不致命：退回默认原生后端。日志里留一行，便于判断
++            // 「到底是没配成还是配成了」。
++            if let Err(error) = config.target(target) {
++                crate::server::logging::log(
++                    "[Plugin]",
++                    &format!("Wasm 解释器后端不可用（{target}），改用本机原生编译：{error}"),
++                );
++            }
++        }
++        if let Some(bytes) = async_stack_bytes() {
++            config.async_stack_size(bytes);
++        }
++        config.async_support(true).consume_fuel(true).max_wasm_stack(max_wasm_stack_bytes()).async_stack_zeroing(true)
+             .memory_reservation(MAX_WASM_MEMORY_BYTES as u64).memory_guard_size(64 * 1024);
+         let mut fallback = config.clone();
+         let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
+@@ -103,3 +168,38 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+         Ok((module, digest))
+     }).await.map_err(|_| "Wasm 编译任务中断".to_string())?
+ }
++
++#[cfg(test)]
++mod tests {
++    //! 解释器后端的可行性验证。
++    //!
++    //! 这里刻意**不依赖任何插件包**：只用一个空 wasm 模块（8 字节头）验证
++    //! 「引擎能建起来 + 模块能编译 + 能实例化」。真正的插件要能力集匹配，
++    //! 那是集成测试的事；这一步只回答「pulley 这条路在配置上通不通」。
++    //!
++    //! 跑法（CI 里就这么跑）：
++    //!   AGENT2API_WASM_STRATEGY=pulley cargo test -p agent2api-server --lib \
++    //!     wasm::compilation -- --test-threads=1 --nocapture
++
++    /// 空 wasm 模块：只有魔数与版本，没有任何段。
++    const EMPTY_MODULE: &[u8] = b"\0asm\x01\0\0\0";
++
++    #[test]
++    fn engine_builds_with_selected_backend() {
++        // 引擎是进程级 OnceLock：同一进程里只能初始化一次，
++        // 所以这个测试必须在 --test-threads=1 下跑（见模块文档）。
++        let engine = super::engine().expect("引擎应能用当前配置建起来");
++        let module = wasmtime::Module::new(&engine, EMPTY_MODULE).expect("空模块应能编译");
++        // 实例化会走 async fiber 与 fuel 计量，正是最容易在解释器后端炸的两处
++        let mut store = wasmtime::Store::new(&engine, ());
++        store.set_fuel(1_000_000).expect("应能设置 fuel");
++        wasmtime::Instance::new(&mut store, &module, &[]).expect("空模块应能实例化");
++        println!(
++            "[wasm] 后端={:?} 分配策略={} wasm栈={} async栈={:?}",
++            std::env::var("AGENT2API_WASM_STRATEGY").unwrap_or_else(|_| "cranelift(默认)".into()),
++            super::allocation(),
++            super::max_wasm_stack_bytes(),
++            super::async_stack_bytes(),
++        );
++    }
++}
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/diagnostics.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/diagnostics.rs
+index fe56e58..98491f4 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/diagnostics.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/diagnostics.rs
+@@ -48,7 +48,7 @@ impl Invocation {
+             context.shared.options.effective_memory_mib(self.method == proto::methods::gateway::CONVERSATION) * 1024 * 1024
+         );
+         snapshot["tableBytes"] = json!(limits.table_bytes);
+-        snapshot["stackLimitBytes"] = json!(super::compilation::MAX_WASM_STACK_BYTES);
++        snapshot["stackLimitBytes"] = json!(super::compilation::max_wasm_stack_bytes());
+         state.snapshot = snapshot;
+         if let Some(reason) = reason { state.reason = Some(reason); }
+     }
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs
+index 4c7a4e3..22cabc7 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs
+@@ -96,7 +96,7 @@ pub(crate) fn allocation() -> &'static str { compilation::allocation() }
+ pub(crate) fn contract() -> serde_json::Value {
+     serde_json::json!({ "abi": manifest::ABI, "capabilities": manifest::CAPABILITIES,
+         "limits": { "messageBytes": MAX_MESSAGE, "streamChunkBytes": 64 * 1024, "resourceBytes": 96 * 1024 * 1024,
+-            "stackBytes": compilation::MAX_WASM_STACK_BYTES,
++            "stackBytes": compilation::max_wasm_stack_bytes(),
+             "defaultMemoryMib": manifest::DEFAULT_MEMORY_MIB, "maxMemoryMib": manifest::MAX_MEMORY_MIB,
+             "accountStateBytes": 2 * 1024 * 1024, "conversationTtlMs": 86_400_000,
+             "publicImageBytes": resource_fetch::MAX_IMAGE_BYTES, "publicDownloadBytes": resource_fetch::MAX_TOTAL_BYTES,

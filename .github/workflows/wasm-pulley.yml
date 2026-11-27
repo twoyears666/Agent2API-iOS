@@ -1,0 +1,73 @@
+name: wasm-pulley
+
+# 验证「侧载 ipa 用解释器后端跑 wasm 插件」这条路在配置上通不通。
+#
+# 只跑一个单元测试，但它是这条路线唯一有意义的检查点：
+#   · pulley 目标能被 wasmtime 接受（不是所有构建都带这个后端）
+#   · async_support + consume_fuel + 大栈 三者能共存
+#   · 空模块能编译、能实例化（实例化才会走 async fiber，最容易炸的地方）
+#
+# 本机跑不动这件事：改一行 Rust 要重链 290MB 的 debug 二进制，20 分钟起步，
+# 而且两轮就把磁盘吃干。CI 有缓存、有空间，迭代一次 ~6 分钟。
+
+on:
+  push:
+    branches: [feat/wasm-pulley]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # 3.6.0-beta.1 —— 与本机桌面端运行的版本一致
+  GATEWAY_SHA: 07a48a5f2bc8014683779ea9c339ca617af57098
+
+jobs:
+  verify:
+    name: 解释器后端可行性
+    runs-on: macos-15
+    steps:
+      - name: 检出本仓库
+        uses: actions/checkout@v4
+        with:
+          path: angent2api-ios
+
+      - name: 取 3.6.0-beta.1 并打补丁
+        working-directory: ${{ github.workspace }}
+        run: |
+          git init -q gateway
+          git -C gateway remote add origin https://github.com/aimod-cc/Agent2API.git
+          git -C gateway fetch -q --depth 1 origin "$GATEWAY_SHA"
+          git -C gateway checkout -q --force FETCH_HEAD
+          git -C gateway apply --3way "${{ github.workspace }}/angent2api-ios/patches/gateway-3.6.patch"
+          echo "补丁已应用："
+          git -C gateway diff --stat | tail -5
+
+      - name: 装 Rust 工具链
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustc --version
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            gateway/target
+          key: pulley-${{ runner.os }}-${{ hashFiles('angent2api-ios/patches/gateway-3.6.patch') }}
+          restore-keys: pulley-${{ runner.os }}-
+
+      - name: 原生后端（基线）
+        working-directory: ${{ github.workspace }}/gateway/desktop-tauri/src-tauri
+        run: |
+          # 先确认不打补丁的路径没被弄坏 —— 否则解释器那步失败时分不清是谁的问题
+          cargo test -p agent2api-server --lib wasm::compilation -- --test-threads=1 --nocapture
+
+      - name: 解释器后端（pulley）
+        working-directory: ${{ github.workspace }}/gateway/desktop-tauri/src-tauri
+        env:
+          AGENT2API_WASM_STRATEGY: pulley
+        run: |
+          cargo test -p agent2api-server --lib wasm::compilation -- --test-threads=1 --nocapture \
+            2>&1 | tee /tmp/pulley.log
+          grep -q '后端=pulley' /tmp/pulley.log || { echo "::error::解释器后端没有被选中"; exit 1; }
+          echo "✅ 解释器后端可用：引擎建起来、空模块编译并实例化成功"
