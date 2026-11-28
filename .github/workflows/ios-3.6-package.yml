@@ -1,0 +1,138 @@
+name: ios-3.6-package
+
+# 出 3.6 的可安装包（ipa / tipa / deb）。
+#
+# 与 3.4.2 那套（build-ios.yml）的区别：
+#   · 不再内置 native 插件包（3.6 的插件是 wasm，商店安装）
+#   · 静态库只编 --lib（bin 会触发完整链接，QuickJS 的符号留给 App 链接阶段）
+
+on:
+  push:
+    branches: [feat/ios-3.6-package]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  GATEWAY_SHA: 07a48a5f2bc8014683779ea9c339ca617af57098
+
+jobs:
+  package:
+    name: 打包 ipa / tipa / deb
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: repo
+
+      - name: 取 3.6.0-beta.1 并打补丁
+        working-directory: ${{ github.workspace }}
+        run: |
+          git init -q gateway-3.6
+          git -C gateway-3.6 remote add origin https://github.com/aimod-cc/Agent2API.git
+          git -C gateway-3.6 fetch -q --depth 1 origin "$GATEWAY_SHA"
+          git -C gateway-3.6 checkout -q --force FETCH_HEAD
+          git -C gateway-3.6 apply --3way "$PWD/repo/patches/gateway-3.6.patch"
+
+      - name: 装工具
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-apple-ios
+          gem install xcodeproj --no-document
+          brew install ldid
+          xcodebuild -version
+
+      - name: 给 rquickjs-sys 补 iOS 绑定
+        working-directory: ${{ github.workspace }}
+        run: |
+          ( cd gateway-3.6/desktop-tauri/src-tauri && cargo fetch -q )
+          SRC=$(ls -d ~/.cargo/registry/src/*/rquickjs-sys-0.14.0 | head -1)
+          test -n "$SRC"
+          cp "$SRC/src/bindings/aarch64-apple-darwin.rs" "$SRC/src/bindings/aarch64-apple-ios.rs"
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            repo/target
+          key: pkg36-${{ runner.os }}-${{ hashFiles('repo/patches/gateway-3.6.patch') }}
+          restore-keys: pkg36-${{ runner.os }}-
+
+      - name: 编 iOS 静态库
+        working-directory: ${{ github.workspace }}/repo
+        run: cargo build --release --target aarch64-apple-ios --lib
+
+      - name: 安装 Node 依赖
+        working-directory: ${{ github.workspace }}/gateway-3.6/desktop-tauri
+        run: |
+          npm --prefix ui-kit ci
+          npm --prefix mobile ci
+
+      - name: 构建 Web 产物并同步到 iOS 工程
+        working-directory: ${{ github.workspace }}/gateway-3.6/desktop-tauri/mobile
+        run: |
+          npx vite build --mode apk
+          # cap copy 生成 config.xml / capacitor.json —— target 里显式引用了它们
+          npx cap copy ios
+
+      - name: 装 Swift 桥
+        working-directory: ${{ github.workspace }}
+        run: |
+          APP=gateway-3.6/desktop-tauri/mobile/ios/App/App
+          cp repo/app/GatewayBridge.swift "$APP/"
+          cp repo/app/GatewayViewController.swift "$APP/"
+          cp repo/app/agent2api_ios.h "$APP/"
+          cp repo/app/App-Bridging-Header.h "$APP/"
+          # 3.6 的控制器同样是**代码**建的，不是 Storyboard
+          SD="$APP/SceneDelegate.swift"
+          sed -i '' 's/rootViewController = AppBridgeViewController()/rootViewController = GatewayViewController()/' "$SD"
+          grep -q 'rootViewController = GatewayViewController()' "$SD" || { echo "::error::SceneDelegate 没换掉"; exit 1; }
+          # Documents 文件共享（日志要靠它导出）
+          PLIST="$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$PLIST" || /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PLIST" || /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$PLIST"
+
+      - name: 接进 Xcode 工程
+        working-directory: ${{ github.workspace }}
+        run: |
+          ruby repo/scripts/patch-xcode.rb \
+            gateway-3.6/desktop-tauri/mobile/ios/App/App.xcodeproj \
+            "$PWD/repo/target/aarch64-apple-ios/release/libagent2api_ios_host.a" \
+            - \
+            "$PWD/gateway-3.6/desktop-tauri/mobile/ios/App/App"
+
+      - name: 构建 .app（不签名）
+        working-directory: ${{ github.workspace }}/gateway-3.6/desktop-tauri/mobile/ios/App
+        run: |
+          xcodebuild -project App.xcodeproj -scheme App -configuration Release -sdk iphoneos \
+            -derivedDataPath "$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            ENABLE_BITCODE=NO build
+
+      - name: 出三种安装包
+        working-directory: ${{ github.workspace }}
+        run: |
+          VERSION="$(node -p "require('./gateway-3.6/desktop-tauri/mobile/package.json').version")"
+          chmod +x repo/scripts/package.sh
+          repo/scripts/package.sh \
+            "gateway-3.6/desktop-tauri/mobile/ios/App/build/Build/Products/Release-iphoneos/App.app" \
+            "$VERSION" "$PWD/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-36-tipa
+          path: dist/*.tipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-36-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-36-deb
+          path: dist/*.deb
+          if-no-files-found: error

@@ -18,8 +18,14 @@ require 'xcodeproj'
 project_path, lib_path, pack_path, app_dir = ARGV
 abort '用法: patch-xcode.rb <App.xcodeproj> <libagent2api_ios_host.a> <pack 目录> <app 源码目录>' if [project_path, lib_path, pack_path, app_dir].any? { |v| v.nil? || v.empty? }
 
-[project_path, lib_path, pack_path].each do |path|
+[project_path, lib_path].each do |path|
   abort "找不到 #{path}" unless File.exist?(path)
+end
+# 插件包目录可选：3.6 的插件是 wasm，不再随包内置 native 插件目录，
+# 传空串或 - 表示不挂这个 folder reference。
+with_pack = !pack_path.nil? && !pack_path.empty? && pack_path != '-'
+if with_pack && !File.exist?(pack_path)
+  abort "找不到 #{pack_path}"
 end
 
 project = Xcodeproj::Project.open(project_path)
@@ -58,11 +64,15 @@ puts "[patch] 静态库走 OTHER_LDFLAGS: #{lib_path}"
 # ── 插件包目录：作为**文件夹引用**进 Copy Bundle Resources ──
 # 必须是 folder reference（蓝色文件夹），否则 Xcode 会把 pack.json 与
 # ui/ 里的文件摊平到 bundle 根，`Bundle.main.path(forResource: "pack")` 就找不到了。
-unless group.files.any? { |f| f.display_name == 'pack' && f.last_known_file_type == 'folder' }
-  ref = group.new_reference(pack_path)
-  ref.last_known_file_type = 'folder'
-  target.resources_build_phase.add_file_reference(ref)
-  puts '[patch] + pack/ (文件夹引用)'
+if with_pack
+  unless group.files.any? { |f| f.display_name == 'pack' && f.last_known_file_type == 'folder' }
+    ref = group.new_reference(pack_path)
+    ref.last_known_file_type = 'folder'
+    target.resources_build_phase.add_file_reference(ref)
+    puts '[patch] + pack/ (文件夹引用)'
+  end
+else
+  puts '[patch] 跳过插件包目录（wasm 插件不需要随包内置）'
 end
 
 # ── 构建设置 ────────────────────────────────────────────────
