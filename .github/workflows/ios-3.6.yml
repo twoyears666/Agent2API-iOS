@@ -69,7 +69,11 @@ jobs:
 
       - name: 编译 iOS 静态库
         working-directory: ${{ github.workspace }}/repo
-        run: 
+        run: |
+          # 必须 --lib：不加的话 cargo 会把 src/bin/smoke.rs 也编到 iOS 目标，
+          # 而 bin 要完整链接，QuickJS 里那些留给 App 链接阶段解析的符号
+          # （_JS_CallInternal 等）就会在这里报 undefined。
+          cargo build --release --target aarch64-apple-ios --lib
 
       - name: 冒烟 · 默认后端（cranelift）
         working-directory: ${{ github.workspace }}/repo
