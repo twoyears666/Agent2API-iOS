@@ -205,3 +205,23 @@ CI 每次跑完都会产出三份（同一份 `.app`，只是签名与安装方�
 
 > 「网关一直在线」在 iOS 上做不到 —— 普通 App 不允许无限期后台运行。
 > 这是平台限制，不是移植的缺陷。要常驻只能靠越狱形态（deb）配后台插件。
+
+---
+
+## 许可与来源
+
+本仓库是 [Agent2API](https://github.com/aimod-cc/Agent2API)（AGPL-3.0-only）与
+[Agent2Providers](https://github.com/ProvidersPlugin/Agent2Providers)（AGPL-3.0）的
+衍生作品，同样以 **AGPL-3.0** 发布，见 [LICENSE](LICENSE)。
+
+它本身**不含**上述两个项目的源码，只含：
+
+- `patches/` —— 对着两个上游的**钉死提交**生成的补丁
+- `src/` —— iOS 宿主 crate（C ABI + 日志 + 启动装配）
+- `app/` —— Swift 桥与接入说明
+- `scripts/` —— 同步上游、改 Xcode 工程、打三种包
+
+「对应源码」（AGPL §1）因此是：上游仓库对应提交 + 本仓库全部内容。
+`scripts/sync-upstream.sh` 能把这份组合原样重建出来。
+
+> 把本仓库产出的安装包分发给他人时，请一并提供上述源码（本仓库 + 上游对应提交）。
