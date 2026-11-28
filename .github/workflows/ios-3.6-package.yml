@@ -32,6 +32,8 @@ jobs:
           git -C gateway-3.6 fetch -q --depth 1 origin "$GATEWAY_SHA"
           git -C gateway-3.6 checkout -q --force FETCH_HEAD
           git -C gateway-3.6 apply --3way "$PWD/repo/patches/gateway-3.6.patch"
+          # 前端改造：「只连自己」+ iPad 侧栏（网关跑在 App 进程里，不该让用户填地址）
+          git -C gateway-3.6 apply --3way "$PWD/repo/patches/frontend-3.6.patch"
 
       - name: 装工具
         run: |
@@ -56,7 +58,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             repo/target
-          key: pkg36-${{ runner.os }}-${{ hashFiles('repo/patches/gateway-3.6.patch') }}
+          key: pkg36-${{ runner.os }}-${{ hashFiles('repo/patches/gateway-3.6.patch', 'repo/patches/frontend-3.6.patch') }}
           restore-keys: pkg36-${{ runner.os }}-
 
       - name: 编 iOS 静态库
