@@ -186,7 +186,9 @@ pub unsafe extern "C" fn agent2api_ios_start(
         }
     };
     host_log(&format!("监听已建立，用时 {:?}", listen_started.elapsed()));
-    state.start_background_maintenance();
+    // 3.6 的 `server::start` 内部已经调过 `start_background_maintenance`
+    // （见 server/shutdown.rs 的启动装配段），这里**不能**再调一次 ——
+    // 重复触发会在 `startup.complete()` 上 panic。
 
     match HOST.lock() {
         Ok(mut slot) => *slot = Some(Booted { state: Box::new(state), stop: Some(stop) }),
