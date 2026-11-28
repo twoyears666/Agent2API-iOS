@@ -41,8 +41,9 @@ final class GatewayViewController: AppBridgeViewController {
 
     override func viewDidLoad() {
         // ① 先把网关拉起来（阻塞约 1 秒，首次启动会开库、读配置、登记插件包）
-        let pack = Bundle.main.path(forResource: "pack", ofType: nil)
-        _ = GatewayBridge.shared.start(packDirectory: pack)
+        // 3.6 的插件是 wasm，不再随包内置 native 插件目录；
+        // 这里只需要把网关拉起来（后端由 JIT 探测决定）。
+        _ = GatewayBridge.shared.start()
 
         // ② 再让 Capacitor 创建并加载 WebView
         super.viewDidLoad()

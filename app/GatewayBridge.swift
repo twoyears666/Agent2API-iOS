@@ -59,6 +59,28 @@ public final class GatewayBridge: NSObject {
     ///
     /// 目录刻意与配置目录（Application Support）分开：Documents 会被 iCloud
     /// 备份、也会出现在「文件」App 里，把数据库放进去既没必要也不安全。
+    /// 探测本进程有没有 JIT 能力，返回该用的 wasm 后端。
+    ///
+    /// ── 为什么用 mmap 探测而不是看 entitlements ────────────────
+    /// 签名里有没有 `dynamic-codesigning` 在运行时读不到（也没有公开 API）。
+    /// 但「能不能拿到可执行内存」是可以直接试的：普通 App 上
+    /// `mmap(PROT_READ|PROT_WRITE|PROT_EXEC)` 会被内核拒掉（W^X），
+    /// TrollStore / 越狱环境则放行。试一次就知道该走哪条路。
+    ///
+    /// 失败一律退回解释器：慢，但插件能跑，而不是白屏。
+    private static func wasmStrategy() -> String? {
+        let size = Int(getpagesize())
+        let ptr = mmap(nil, size, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+        if ptr == MAP_FAILED {
+            fileLog("JIT 不可用（mmap RWX 被拒），wasm 走解释器")
+            return "pulley"
+        }
+        munmap(ptr, size)
+        fileLog("JIT 可用，wasm 走原生编译")
+        return "cranelift"
+    }
+
     static func logURL() -> URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("Agent2API", isDirectory: true)
@@ -90,9 +112,8 @@ public final class GatewayBridge: NSObject {
     // MARK: - 生命周期
 
     /// 起网关。幂等：已经在跑就直接返回。
-    /// - Parameter packDirectory: 随包内置的插件包目录（含 pack.json），可为 nil。
     @discardableResult
-    func start(packDirectory: String?) -> Bool {
+    func start() -> Bool {
         if agent2api_ios_running() == 1, port != 0 { return true }
         // ── 为什么另起一条线程 ──────────────────────────────────
         // iOS 主线程的栈只有 1 MB（macOS 是 8 MB）。`ServerState::bootstrap`
@@ -100,7 +121,7 @@ public final class GatewayBridge: NSObject {
         // 在主线程上跑有栈溢出风险 —— 而栈溢出的表现是**进程直接没了**，
         // 日志最多留下开头那一行，正是最难查的形态。
         // 起一条 8 MB 栈的线程，顺便把「阻塞主线程」这件事也挡在外面。
-        return Self.onLargeStack { self.startNow(packDirectory: packDirectory) }
+        return Self.onLargeStack { self.startNow() }
     }
 
     /// 在一条 8 MB 栈的独立线程上跑，等它结束。
@@ -124,7 +145,7 @@ public final class GatewayBridge: NSObject {
     }
 
     /// `start` 的本体（在 8 MB 栈的线程上执行）。
-    private func startNow(packDirectory: String?) -> Bool {
+    private func startNow() -> Bool {
 
         let bundle = Bundle.main
         let version = (bundle.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
@@ -154,19 +175,21 @@ public final class GatewayBridge: NSObject {
         setenv("AGENT2API_OS_VERSION", UIDeviceInfo.systemVersion, 1)
 
         let logPath = Self.logURL().path
+        // 探测 JIT 能力：决定 wasm 用解释器还是原生编译
+        let strategy = Self.wasmStrategy()
         Self.fileLog("配置目录 \(home.path)")
-        Self.fileLog("插件包 \(packDirectory ?? "（无）")")
         Self.fileLog("日志文件 \(logPath)")
+        Self.fileLog("wasm 后端 \(strategy ?? "默认（cranelift）")")
 
         for candidate in Self.ports {
             let code = home.path.withCString { homePtr in
                 logPath.withCString { logPtr in
-                    if let pack = packDirectory {
-                        return pack.withCString { packPtr in
-                            agent2api_ios_start(homePtr, packPtr, logPtr, candidate)
+                    if let strategy {
+                        return strategy.withCString { strategyPtr in
+                            agent2api_ios_start(homePtr, logPtr, strategyPtr, candidate)
                         }
                     }
-                    return agent2api_ios_start(homePtr, nil, logPtr, candidate)
+                    return agent2api_ios_start(homePtr, logPtr, nil, candidate)
                 }
             }
             if code == 0 {

@@ -42,26 +42,20 @@ jobs:
       - name: 给 rquickjs-sys 补 iOS 绑定
         working-directory: ${{ github.workspace }}
         run: |
-          # rquickjs-sys 没有 aarch64-apple-ios 的预生成绑定，而 `bindgen` 现生成的
-          # 版本会引用 QuickJS 内部的 static 符号（链接期 undefined）。
+          # rquickjs-sys 没有 aarch64-apple-ios 的预生成绑定，而 `bindgen` 现生成
+          # 的版本会引用 QuickJS 内部的 static 符号（链接期 undefined）。
           # 复用 darwin 那份：arm64 Apple、LP64、C 类型完全一致。
-          # 先把依赖拉下来：这一步之前 cargo 还没跑过，registry 的 src/ 是空的，
-          # 直接 ls 会找不到 crate 源码。
+          #
+          # ── 为什么直接改 registry 的解压目录 ────────────────────
+          # 先试过 [patch.crates-io] + cargo update，两轮都没生效（cargo 仍编译
+          # registry 里那份）。而 cargo 实际用的是 `~/.cargo/registry/src/<hash>/`
+          # 下的**解压后源码**，校验只针对 .crate 包本身 —— 往解压目录里补一个
+          # 文件是确定生效的。这是构建期的一次性修补，不进仓库。
           ( cd gateway-3.6/desktop-tauri/src-tauri && cargo fetch -q )
           SRC=$(ls -d ~/.cargo/registry/src/*/rquickjs-sys-0.14.0 | head -1)
           test -n "$SRC" || { echo "::error::registry 里找不到 rquickjs-sys-0.14.0"; exit 1; }
-          mkdir -p vendor
-          cp -R "$SRC" vendor/rquickjs-sys
-          cp vendor/rquickjs-sys/src/bindings/aarch64-apple-darwin.rs \
-             vendor/rquickjs-sys/src/bindings/aarch64-apple-ios.rs
-          # 用 printf 而不是 heredoc：heredoc 的内容必须缩进才能留在 YAML
-          # 块标量里，而 Cargo.toml 的 [patch] 段又不能缩进 —— 两难。
-          printf '\n[patch.crates-io]\nrquickjs-sys = { path = "../../../vendor/rquickjs-sys" }\n' \
-            >> gateway-3.6/desktop-tauri/src-tauri/Cargo.toml
-          echo "已补 ios 绑定："; ls -la vendor/rquickjs-sys/src/bindings/aarch64-apple-ios.rs
-          # 强制重新解析：补丁里不再带 Cargo.lock，但缓存可能留着一份旧的，
-          # 不 update 的话 cargo 会继续用 registry 里那个没有 ios 绑定的副本。
-          ( cd gateway-3.6/desktop-tauri/src-tauri && cargo update -p rquickjs-sys 2>&1 | tail -3 )
+          cp "$SRC/src/bindings/aarch64-apple-darwin.rs" "$SRC/src/bindings/aarch64-apple-ios.rs"
+          ls -la "$SRC/src/bindings/aarch64-apple-ios.rs"
 
       - name: 缓存 cargo
         uses: actions/cache@v4
