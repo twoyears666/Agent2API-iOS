@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    给 TrollStore（tipa）与越狱（deb）用的权限。
+
+    ── 为什么是这两项 ──────────────────────────────────────
+    wasmtime 的 cranelift 后端把 wasm 编成机器码，写进需要 PROT_EXEC 的内存。
+    iOS 的 W^X 只允许签名过的可执行页，普通 App 拿不到；这两项放行它：
+      · dynamic-codesigning      允许运行时修改自己的代码签名
+      · allow-jit ( hardened-runtime 下的 JIT 开关 )
+
+    侧载 ipa 不能带这个（免费证书根本签不上），所以它走 pulley 解释器。
+    带 hardened-runtime 时才需要 allow-jit；TrollStore 环境下两项都给上，
+    多一项无害。
+  -->
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>dynamic-codesigning</key>
+  <true/>
+</dict>
+</plist>
