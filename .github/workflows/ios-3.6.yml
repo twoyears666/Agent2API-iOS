@@ -59,6 +59,9 @@ jobs:
           printf '\n[patch.crates-io]\nrquickjs-sys = { path = "../../../vendor/rquickjs-sys" }\n' \
             >> gateway-3.6/desktop-tauri/src-tauri/Cargo.toml
           echo "已补 ios 绑定："; ls -la vendor/rquickjs-sys/src/bindings/aarch64-apple-ios.rs
+          # 强制重新解析：补丁里不再带 Cargo.lock，但缓存可能留着一份旧的，
+          # 不 update 的话 cargo 会继续用 registry 里那个没有 ios 绑定的副本。
+          ( cd gateway-3.6/desktop-tauri/src-tauri && cargo update -p rquickjs-sys 2>&1 | tail -3 )
 
       - name: 缓存 cargo
         uses: actions/cache@v4
