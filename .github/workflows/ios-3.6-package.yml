@@ -58,12 +58,25 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             repo/target
-          key: pkg36-${{ runner.os }}-${{ hashFiles('repo/patches/gateway-3.6.patch', 'repo/patches/frontend-3.6.patch') }}
-          restore-keys: pkg36-${{ runner.os }}-
+          # key 必须包含宿主 crate 的源码与 Cargo.toml：
+          # 之前只哈希补丁文件，改了 src/lib.rs（C ABI 从 4 参数变 5 参数）后
+          # 缓存仍然命中，编译步骤复用了旧 .a —— 设备上日志显示旧版 pack= 签名。
+          key: pkg36-${{ runner.os }}-${{ hashFiles('repo/patches/gateway-3.6.patch', 'repo/patches/frontend-3.6.patch', 'repo/src/**/*.rs', 'repo/Cargo.toml', 'repo/app/*.swift') }}
+          # 没有 restore-keys！宁可全量重编也不能恢复旧 .a —— 缓存错版本的
+          # 静态库比没有缓存糟糕得多（会静默出错误 ABI 的包）。
 
       - name: 编 iOS 静态库
         working-directory: ${{ github.workspace }}/repo
-        run: cargo build --release --target aarch64-apple-ios --lib
+        run: |
+          # 清掉 target 里可能残留的旧产物（即使缓存 key 没命中也要保险）
+          rm -rf target/aarch64-apple-ios/release/libagent2api_ios_host.a \
+                 target/aarch64-apple-ios/release/deps/libagent2api_ios_host* 2>/dev/null || true
+          cargo build --release --target aarch64-apple-ios --lib
+          # ── 关键校验：编出来的必须是 3.6 的宿主（wasm= 签名） ──────
+          LIB=target/aarch64-apple-ios/release/libagent2api_ios_host.a
+          echo "静态库 wasm= 出现次数: $(strings -a "$LIB" | grep -c 'wasm=')"
+          echo "静态库 pack= 出现次数: $(strings -a "$LIB" | grep -c 'pack=')"
+          strings -a "$LIB" | grep -q 'wasm=' || { echo "::error::编出来的是旧版宿主（没有 wasm= 签名）"; exit 1; }
 
       - name: 安装 Node 依赖
         working-directory: ${{ github.workspace }}/gateway-3.6/desktop-tauri
