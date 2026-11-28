@@ -29,7 +29,9 @@ if [ ! -d "$APP_DIR/pack" ]; then
   echo "[pkg] ⚠️ .app 里没有 pack/ —— 装上去只有内置提供商，插件包不会生效" >&2
 fi
 # Rust 符号真的链进去了吗：没有它，Swift 调 agent2api_ios_start 会直接 crash
-if ! nm -gU "$APP_DIR/$EXEC_NAME" 2>/dev/null | grep -q agent2api_ios_start; then
+# 注意不能加 `-U`：那个参数是「只列**未定义**符号」，而静态链接进来的
+# 符号是已定义的，加了它必然查不到（3.4.2 那版碰巧过是因为链接形态不同）。
+if ! nm -g "$APP_DIR/$EXEC_NAME" 2>/dev/null | grep -q agent2api_ios_start; then
   echo "[pkg] ❌ 可执行文件里没有 agent2api_ios_start —— 静态库没链上" >&2
   exit 1
 fi
