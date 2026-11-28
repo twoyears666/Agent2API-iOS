@@ -91,7 +91,14 @@ target.build_configurations.each do |config|
   ld = settings['OTHER_LDFLAGS'] || '$(inherited)'
   ld = [ld].flatten.join(' ')
   unless ld.include?('agent2api_ios_host')
-    ld += %( "#{lib_path}" -lz -lc++ -framework Security -framework SystemConfiguration -framework CoreFoundation)
+    # ── 为什么必须 -force_load ─────────────────────────────────
+    # 静态库里的 .o 是「按需拉入」的：只有被引用的符号所在的那个 .o 才会
+    # 进可执行文件。而 Rust 的 #[no_mangle] 函数从 Swift 侧经 bridging header
+    # 调用时，引用关系有时不会被识别为强引用（尤其 Whole-Module-Opt 下），
+    # 于是**整个静态库被丢掉** —— 表现为链接成功、App 里却没有一行 Rust 代码。
+    # -force_load 强制把整个 .a 的所有 .o 都拉进来，是 iOS 链 Rust 静态库的
+    # 标准做法（cargo-mobile2 / wasm-bindgen 的 iOS 模板都用它）。
+    ld += %( -Wl,-force_load,"#{lib_path}" -lz -lc++ -framework Security -framework SystemConfiguration -framework CoreFoundation)
   end
   settings['OTHER_LDFLAGS'] = ld
 
