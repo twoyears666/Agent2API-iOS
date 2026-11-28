@@ -69,7 +69,7 @@ jobs:
 
       - name: 编译 iOS 静态库
         working-directory: ${{ github.workspace }}/repo
-        run: cargo build --release --target aarch64-apple-ios
+        run: 
 
       - name: 冒烟 · 默认后端（cranelift）
         working-directory: ${{ github.workspace }}/repo
