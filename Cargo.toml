@@ -16,7 +16,14 @@ description = "把 Agent2API 网关链进 iOS 进程，并通过 C ABI 供 Swift
 #   3. 起本地 HTTP 服务。
 [lib]
 name = "agent2api_ios_host"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# 只要 staticlib（Xcode 链）与 rlib（本机跑 smoke / 测试）。
+#
+# 为什么**不能**带 cdylib：cdylib 要求完整链接，会把所有符号解析干净，
+# 于是 QuickJS 的 C 代码里对 `___chkstk_darwin`（栈探测辅助函数，由 macOS
+# 的 libSystem 提供、iOS 上不可用）的引用就报 undefined。
+# 而 staticlib 只是把对象文件打包成 .a，不做符号解析 —— 这些引用会留给
+# 最终的 App 链接阶段，由 Xcode 的 iOS SDK 处理。
+crate-type = ["staticlib", "rlib"]
 
 [workspace]
 
