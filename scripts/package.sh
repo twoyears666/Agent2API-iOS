@@ -36,8 +36,13 @@ fi
 # 改查一个只有 Rust 代码里才有的**字符串常量**：日志前缀 `[ios-host]`。
 # 它以字面量形式嵌在 .rodata 里，strip 不会动它 —— 看到 it 就说明
 # 那个 object file 被拉进了可执行文件。
-if ! strings "$APP_DIR/$EXEC_NAME" | grep -q '\[ios-host\]'; then
-  echo "[pkg] ❌ 可执行文件里没有 Rust 宿主的代码（[ios-host] 字符串不存在）—— 静态库没链上" >&2
+if ! strings -a "$APP_DIR/$EXEC_NAME" | grep -q 'ios-host'; then
+  echo "[pkg] ❌ 可执行文件里没有 Rust 宿主的代码（ios-host 字符串不存在）—— 静态库没链上" >&2
+  # ── 诊断 ──────────────────────────────────────────────────
+  echo "[pkg] 可执行文件里找得到的 a2a/agent/swift 相关串：" >&2
+  strings -a "$APP_DIR/$EXEC_NAME" | grep -iE 'a2a|agent2api|gateway|rust' | sort -u | head -8 >&2 || true
+  echo "[pkg] 静态库本身有 ios-host 吗：" >&2
+  strings -a "${LIB_PATH:-}" 2>/dev/null | grep -c 'ios-host' >&2 || true
   exit 1
 fi
 echo "[pkg] ✅ 静态库已链入"

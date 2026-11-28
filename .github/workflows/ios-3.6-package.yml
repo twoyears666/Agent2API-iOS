@@ -115,7 +115,11 @@ jobs:
         run: |
           VERSION="$(node -p "require('./gateway-3.6/desktop-tauri/mobile/package.json').version")"
           chmod +x repo/scripts/package.sh
-          repo/scripts/package.sh \
+          # 打包前先看静态库本身有没有符号（区分「库里没有」与「没链上」）
+          LIB="$PWD/repo/target/aarch64-apple-ios/release/libagent2api_ios_host.a"
+          echo "静态库 ios-host 出现次数: $(strings -a "$LIB" | grep -c 'ios-host')"
+          echo "静态库符号 agent2api_ios_start: $(nm -g "$LIB" 2>/dev/null | grep -c agent2api_ios_start)"
+          LIB_PATH="$LIB" repo/scripts/package.sh \
             "gateway-3.6/desktop-tauri/mobile/ios/App/build/Build/Products/Release-iphoneos/App.app" \
             "$VERSION" "$PWD/dist"
 
