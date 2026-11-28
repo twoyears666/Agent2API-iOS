@@ -39,6 +39,11 @@ struct Booted {
     #[allow(dead_code)]
     state: Box<ServerState>,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
+    /// 网关的后台任务跑在这个运行时上，必须与宿主同寿。
+    /// 3.6 的 `server::start` 内部会直接调 `tokio::task::spawn_blocking`
+    /// （见 server/shutdown.rs 的启动装配段），不在运行时上下文里就 panic。
+    #[allow(dead_code)]
+    runtime: tokio::runtime::Runtime,
 }
 
 static HOST: Mutex<Option<Booted>> = Mutex::new(None);
@@ -164,34 +169,52 @@ pub unsafe extern "C" fn agent2api_ios_start(
     logging::init_file_sink();
 
     let host: IpAddr = Ipv4Addr::LOCALHOST.into();
-    let boot_started = Instant::now();
-    let mut state = match ServerState::bootstrap(port, host) {
-        Ok(state) => state,
+
+    // ── 必须在 Tokio 运行时上下文里启动 ────────────────────────
+    // 3.6 的 `server::start` 会直接调 `tokio::task::spawn_blocking`
+    // （server/shutdown.rs 的启动装配段），不在运行时上下文里就 panic。
+    // 3.4.2 时代没这个问题 —— 那时它只走 `crate::spawn_task`，那个函数
+    // 自带「没有运行时就用全局运行时」的兜底。
+    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+        Ok(runtime) => runtime,
         Err(error) => {
-            set_error(format!("网关初始化失败：{error}"));
+            set_error(format!("建 Tokio 运行时失败：{error}"));
             return -3;
         }
     };
-    // 面板跑在本机：与桌面壳同口径。它决定「人机验证读哪一套配置」——
-    // 桌面端那份默认是关的，于是 iOS 上登录页不会强求验证码。
-    state.local_panel = true;
-    host_log(&format!("网关初始化完成，用时 {:?}", boot_started.elapsed()));
 
-    let listen_started = Instant::now();
-    let stop = match server::start(&state) {
-        Ok(stop) => stop,
-        Err(conflict) => {
-            set_error(format!("监听 127.0.0.1:{port} 失败：{}", conflict.message));
-            return -4;
-        }
+    let boot_started = Instant::now();
+    let (state, stop) = {
+        // 进入运行时上下文：bootstrap 里的预热与 start 里的 spawn_blocking
+        // 都要它。guard 在块结束时释放，之后 runtime 才能移进 Booted。
+        let _guard = runtime.enter();
+
+        let mut state = match ServerState::bootstrap(port, host) {
+            Ok(state) => state,
+            Err(error) => {
+                set_error(format!("网关初始化失败：{error}"));
+                return -3;
+            }
+        };
+        // 面板跑在本机：与桌面壳同口径。它决定「人机验证读哪一套配置」——
+        // 桌面端那份默认是关的，于是 iOS 上登录页不会强求验证码。
+        state.local_panel = true;
+        host_log(&format!("网关初始化完成，用时 {:?}", boot_started.elapsed()));
+
+        let listen_started = Instant::now();
+        let stop = match server::start(&state) {
+            Ok(stop) => stop,
+            Err(conflict) => {
+                set_error(format!("监听 127.0.0.1:{port} 失败：{}", conflict.message));
+                return -4;
+            }
+        };
+        host_log(&format!("监听已建立，用时 {:?}", listen_started.elapsed()));
+        (state, stop)
     };
-    host_log(&format!("监听已建立，用时 {:?}", listen_started.elapsed()));
-    // 3.6 的 `server::start` 内部已经调过 `start_background_maintenance`
-    // （见 server/shutdown.rs 的启动装配段），这里**不能**再调一次 ——
-    // 重复触发会在 `startup.complete()` 上 panic。
 
     match HOST.lock() {
-        Ok(mut slot) => *slot = Some(Booted { state: Box::new(state), stop: Some(stop) }),
+        Ok(mut slot) => *slot = Some(Booted { state: Box::new(state), stop: Some(stop), runtime }),
         Err(_) => {
             set_error("宿主状态锁已中毒");
             return -5;
