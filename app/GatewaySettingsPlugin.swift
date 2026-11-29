@@ -62,12 +62,13 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
             call.reject("缺少 enabled 参数")
             return
         }
-        UserDefaults.standard.set(enabled, forKey: "agent2api.wasm.jit")
+        // 默认 JIT 开；存的是「关闭」标志，兼容旧版本没设置过的状态
+        UserDefaults.standard.set(!enabled, forKey: "agent2api.wasm.nojit")
         call.resolve(["enabled": enabled, "restartRequired": true])
     }
 
     @objc func getJitMode(_ call: CAPPluginCall) {
-        call.resolve(["enabled": UserDefaults.standard.bool(forKey: "agent2api.wasm.jit")])
+        call.resolve(["enabled": !UserDefaults.standard.bool(forKey: "agent2api.wasm.nojit")])
     }
 
     @objc func getPort(_ call: CAPPluginCall) {

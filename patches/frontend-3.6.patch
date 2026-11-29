@@ -2649,7 +2649,7 @@ index 0000000..23b777e
 +  )
 +}
 diff --git a/desktop-tauri/mobile/src/views/SettingsView.tsx b/desktop-tauri/mobile/src/views/SettingsView.tsx
-index 29b7023..5ad15d8 100644
+index 29b7023..a54377b 100644
 --- a/desktop-tauri/mobile/src/views/SettingsView.tsx
 +++ b/desktop-tauri/mobile/src/views/SettingsView.tsx
 @@ -68,6 +68,9 @@ export function SettingsView() {
@@ -2657,7 +2657,7 @@ index 29b7023..5ad15d8 100644
    const [compacting, setCompacting] = useState(false)
    const [probing, setProbing] = useState(false)
 +  const [gatewayPort, setGatewayPort] = useState(3066)
-+  const [jitMode, setJitMode] = useState(false)
++  const [jitMode, setJitMode] = useState(true)
 +  const [portDraft, setPortDraft] = useState('3066')
    const [gatewayVer, setGatewayVer] = useState<string>('')
  
@@ -2766,7 +2766,7 @@ index 29b7023..5ad15d8 100644
 +        <ListItem
 +          icon='bolt'
 +          title='JIT 性能模式'
-+          subtitle={jitMode ? '已开启 · 插件用原生编译（可能崩溃）' : '已关闭 · 插件用解释器（稳定，推荐）'}
++          subtitle={jitMode ? '已开启 · 插件用原生编译（推荐，崩溃可关）' : '已关闭 · 插件用解释器（更稳定但较慢）'}
 +          trailing={
 +            <CommonSwitch checked={jitMode} onChange={next => void toggleJitMode(next)} aria-label='JIT 性能模式' />
 +          }

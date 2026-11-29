@@ -49,7 +49,7 @@ index 2450677..7ff97c9 100644
  # 路由级测试用 `ServiceExt::oneshot` 直接打 Router（不占端口、不跑 serve），
  # 见 `server/http.rs` 的 CORS 用例。util 是 oneshot 所在的那个 feature。
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-index 1485e99..3afae4a 100644
+index 1485e99..2028f79 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 @@ -10,7 +10,35 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
@@ -139,7 +139,39 @@ index 1485e99..3afae4a 100644
              .memory_reservation(MAX_WASM_MEMORY_BYTES as u64).memory_guard_size(64 * 1024);
          let mut fallback = config.clone();
          let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
-@@ -103,3 +168,49 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+@@ -67,6 +132,11 @@ fn engine() -> Result<Engine, String> {
+     }).clone()
+ }
+ 
++/// 当前后端标签（仅诊断日志用）
++pub(super) fn strategy_label() -> &'static str {
++    if pulley_target().is_some() { "pulley(解释器)" } else { "cranelift(JIT)" }
++}
++
+ fn slots() -> &'static Semaphore {
+     static SLOTS: OnceLock<Semaphore> = OnceLock::new();
+     SLOTS.get_or_init(|| {
+@@ -96,10 +166,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+         if !bytes.starts_with(b"\0asm\x01\0\0\0") { return Err("插件入口不是 Wasm 模块".into()); }
+         // 摘要与缓存键均来自本次读取的原始模块；缓存不保存实例、账号或宿主权限。
+         let digest = format!("{:x}", Sha256::digest(&bytes));
++        crate::server::logging::log("[Plugin]", &format!("Wasm 诊断 开始创建引擎，模块 {} 字节，摘要 {digest}", bytes.len()));
+         let engine = engine()?;
++        crate::server::logging::log("[Plugin]", &format!("Wasm 诊断 引擎创建完成，策略={}", super::compilation::strategy_label()));
+         if cancel.is_cancelled() { return Err("Wasm 插件已关闭".into()); }
+-        let module = Module::new(&engine, &bytes).map_err(|error| format!("Wasm 模块校验失败：{error}"))?;
++        let module = match Module::new(&engine, &bytes) {
++            Ok(module) => {
++                crate::server::logging::log("[Plugin]", "Wasm 诊断 Module::new 成功");
++                module
++            }
++            Err(error) => {
++                let message = format!("Wasm 诊断 Module::new 失败: {error}");
++                crate::server::logging::log("[Plugin]", &message);
++                return Err(message);
++            }
++        };
+         if cancel.is_cancelled() { return Err("Wasm 插件已关闭".into()); }
          Ok((module, digest))
      }).await.map_err(|_| "Wasm 编译任务中断".to_string())?
  }
@@ -230,6 +262,56 @@ index c8496c0..c910e5e 100644
      for name in ["Qoder", "Qoder CN"] {
          #[cfg(windows)] {
              roots.extend(registry(name));
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
+index a5a190c..aafb67a 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
+@@ -151,7 +151,22 @@ impl Runtime {
+             caller.data().reply_memory.shrink(length);
+             Ok(length as i32)
+         }).map_err(|error| error.to_string())?;
+-        let pre = linker.instantiate_pre(&module).map_err(|error| error.to_string())?;
++        // ── 诊断日志：iOS 上真实插件编译/实例化会崩，每步都留痕 ──
++        crate::server::logging::log(
++            "[Plugin]",
++            &format!("Wasm 诊断 开始 instantiate_pre，摘要 {module_digest}"),
++        );
++        let pre = match linker.instantiate_pre(&module) {
++            Ok(pre) => {
++                crate::server::logging::log("[Plugin]", &format!("Wasm 诊断 instantiate_pre 成功，摘要 {module_digest}"));
++                pre
++            }
++            Err(error) => {
++                let message = format!("Wasm 诊断 instantiate_pre 失败（摘要 {module_digest}）: {error}");
++                crate::server::logging::log("[Plugin]", &message);
++                return Err(message);
++            }
++        };
+         Ok(Arc::new(Self { shared, module, module_digest, pre }))
+     }
+ 
+@@ -604,7 +619,20 @@ impl Runtime {
+         store.set_fuel(fuel)?;
+         store.data().diagnostics.phase("instantiating");
+         store.data().capture(store.get_fuel().ok(), None);
+-        let instance = self.pre.instantiate_async(&mut *store).await?;
++        crate::server::logging::log(
++            "[Plugin]",
++            &format!("Wasm 诊断 [{}] 开始 instantiate_async，fuel={:?}", self.module_digest, store.get_fuel().ok()),
++        );
++        let instance = match self.pre.instantiate_async(&mut *store).await {
++            Ok(instance) => {
++                crate::server::logging::log("[Plugin]", &format!("Wasm 诊断 [{}] instantiate_async 成功", self.module_digest));
++                instance
++            }
++            Err(error) => {
++                crate::server::logging::log("[Plugin]", &format!("Wasm 诊断 [{}] instantiate_async 失败: {error}", self.module_digest));
++                return Err(error);
++            }
++        };
+         let abi = instance.get_typed_func::<(), i32>(&mut *store, "a2a_abi_version")?;
+         if abi.call_async(&mut *store, ()).await? != super::manifest::ABI as i32 {
+             return Err(wasmtime::Error::msg("Wasm 导出接口版本不一致"));
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
 index 4e4ea90..fe605dd 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
