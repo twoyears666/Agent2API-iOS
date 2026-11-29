@@ -61,26 +61,28 @@ if ! command -v ldid >/dev/null 2>&1; then
   echo "[pkg] ❌ 没有 ldid（brew install ldid），出不了 tipa" >&2
   exit 1
 fi
+ENT="$(cd "$here/../app/entitlements" && pwd)/jit.plist"
+test -f "$ENT" || { echo "[pkg] ❌ 找不到 $ENT" >&2; exit 1; }
 rm -rf "$OUT/tipa" && mkdir -p "$OUT/tipa/Payload"
 cp -R "$APP_DIR" "$OUT/tipa/Payload/"
-# ── 为什么用普通 `ldid -S`（空 entitlements）───────────────────
-# 先试过手动塞 JIT entitlements（allow-jit + dynamic-codesigning），
-# 结果 App 装上直接闪退、第一行 Swift 日志都没写出来 —— 因为手动
-# entitlements 覆盖了 TrollStore 自己要注入的那套（application-identifier
-# 等），dyld 阶段就挂了。
-#
-# TrollStore **默认就会给** `dynamic-codesigning`（这就是它的核心能力），
-# 宿主只要探测到 mmap(RWX) 可用就会走 cranelift JIT，不需要手动声明。
-# 所以这里跟 3.4.2 一样做普通 ad-hoc 签名，让 TrollStore 自己处理。
+# ── 完整 entitlements：基础权限 + JIT ────────────────────────
+# TrollStore 现在不默认给 JIT，必须自己写。但 ldid -S<file> 是**替换**
+# 整份权限表 —— 只写 JIT 两项会把 application-identifier 等冲掉，
+# 导致 dyld 阶段闪退（第一行 Swift 日志都没有）。
+# 所以 app/entitlements/jit.plist 里写全套，主可执行文件用它签，
+# dylib/framework 用普通 ad-hoc（权限是进程级的，挂主二进制就够）。
+EXEC_PATH="$OUT/tipa/Payload/$(basename "$APP_DIR")/$EXEC_NAME"
+ldid -S"$ENT" "$EXEC_PATH"
 find "$OUT/tipa/Payload" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 |
   while IFS= read -r -d '' binary; do
+    [ "$binary" = "$EXEC_PATH" ] && continue
     if file -b "$binary" | grep -q 'Mach-O'; then
       ldid -S "$binary"
     fi
   done
 ( cd "$OUT/tipa" && zip -qry "../Agent2API-${VERSION}.tipa" Payload )
 rm -rf "$OUT/tipa"
-echo "[pkg] ✅ tipa $(du -h "$OUT/Agent2API-${VERSION}.tipa" | cut -f1)（普通 ad-hoc 签名，JIT 由 TrollStore 注入）"
+echo "[pkg] ✅ tipa $(du -h "$OUT/Agent2API-${VERSION}.tipa" | cut -f1)（完整 entitlements，含 JIT）"
 
 # ── ③ deb：越狱安装 ────────────────────────────────────────
 python3 "$here/make-deb.py" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID"

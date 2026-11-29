@@ -3,21 +3,43 @@
 <plist version="1.0">
 <dict>
   <!--
-    给 TrollStore（tipa）与越狱（deb）用的权限。
+    TrollStore 所需的完整权限集。
 
-    ── 为什么是这两项 ──────────────────────────────────────
-    wasmtime 的 cranelift 后端把 wasm 编成机器码，写进需要 PROT_EXEC 的内存。
-    iOS 的 W^X 只允许签名过的可执行页，普通 App 拿不到；这两项放行它：
-      · dynamic-codesigning      允许运行时修改自己的代码签名
-      · allow-jit ( hardened-runtime 下的 JIT 开关 )
+    ── 为什么不能只写 JIT 两项 ──────────────────────────────
+    第一版只写了 allow-jit + dynamic-codesigning，结果 App 装上闪退、
+    第一行 Swift 日志都没出来 —— 因为 ldid 用这份 entitlements **替换**
+    了整份权限表，把 TrollStore 必需的 application-identifier /
+    keychain-access-groups 冲掉了，dyld 阶段就挂了。
 
-    侧载 ipa 不能带这个（免费证书根本签不上），所以它走 pulley 解释器。
-    带 hardened-runtime 时才需要 allow-jit；TrollStore 环境下两项都给上，
-    多一项无害。
+    TrollStore 现在不默认给 JIT，所以必须自己写，但要写全：
+      · get-task-allow / task_for_pid-allow
+        TrollStore 与 JIT 的基础权限，让进程可调试、可取 task port
+      · dynamic-codesigning
+        iOS 上 JIT 的真正开关：允许 mmap(PROT_EXEC) 与运行时改签名
+      · com.apple.security.cs.allow-jit
+        hardened-runtime 语义下的同一件事（TrollStore 环境里无害）
+      · application-identifier / keychain-access-groups
+        不能丢 —— bundle id 决定沙盒与钥匙串归属
+      · com.apple.developer.default-data-protection
+        文件保护等级，Documents 日志要能读
   -->
-  <key>com.apple.security.cs.allow-jit</key>
+  <key>get-task-allow</key>
+  <true/>
+  <key>task_for_pid-allow</key>
   <true/>
   <key>dynamic-codesigning</key>
   <true/>
+  <key>com.apple.security.cs.allow-jit</key>
+  <true/>
+  <key>application-identifier</key>
+  <string>com.agent2api.mobile</string>
+  <key>com.apple.application-identifier</key>
+  <string>com.agent2api.mobile</string>
+  <key>keychain-access-groups</key>
+  <array>
+    <string>com.agent2api.mobile</string>
+  </array>
+  <key>com.apple.developer.default-data-protection</key>
+  <string>NSFileProtectionCompleteUntilFirstUserAuthentication</string>
 </dict>
 </plist>
