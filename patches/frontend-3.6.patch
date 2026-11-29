@@ -245,6 +245,33 @@ index 0000000..067084e
 +    body: { id, target: target || 'current' },
 +  })
 +}
+diff --git a/desktop-tauri/mobile/src/core/api.ts b/desktop-tauri/mobile/src/core/api.ts
+index 6391863..77d899f 100644
+--- a/desktop-tauri/mobile/src/core/api.ts
++++ b/desktop-tauri/mobile/src/core/api.ts
+@@ -400,6 +400,22 @@ export function createAccountDirect(input: {
+   return apiCall('/api/accounts', { method: 'POST', body: input })
+ }
+ 
++/** 批量导入账号（粘贴网关导出的 JSON，顶层 accounts 数组）。 */
++export function importAccounts(payload: unknown): Promise<{
++  imported?: number
++  updated?: number
++  skipped?: number
++  errors?: string[]
++  [key: string]: unknown
++}> {
++  return apiCall('/api/accounts/import', { method: 'POST', body: payload })
++}
++
++/** 导出所有账号（用于备份或迁移到另一台设备）。 */
++export function exportAccounts(): Promise<unknown> {
++  return apiCall('/api/accounts/export')
++}
++
+ /* ─── 签到中心 ───────────────────────────────────────────── */
+ 
+ export type CheckinAccountItem = {
 diff --git a/desktop-tauri/mobile/src/core/servers.ts b/desktop-tauri/mobile/src/core/servers.ts
 index 405c1fb..6b98435 100644
 --- a/desktop-tauri/mobile/src/core/servers.ts
@@ -276,7 +303,7 @@ index 405c1fb..6b98435 100644
  
  export function apiBase(): string {
 diff --git a/desktop-tauri/mobile/src/core/store.ts b/desktop-tauri/mobile/src/core/store.ts
-index f0fc9fd..3c0a8f3 100644
+index f0fc9fd..c219dc6 100644
 --- a/desktop-tauri/mobile/src/core/store.ts
 +++ b/desktop-tauri/mobile/src/core/store.ts
 @@ -30,10 +30,32 @@ import {
@@ -313,7 +340,7 @@ index f0fc9fd..3c0a8f3 100644
  export const ALL_TAB_IDS: readonly TabId[] = [
    'dashboard',
    'checkin',
-@@ -43,11 +65,35 @@ export const ALL_TAB_IDS: readonly TabId[] = [
+@@ -43,14 +65,39 @@ export const ALL_TAB_IDS: readonly TabId[] = [
    'models',
    'routing',
    'keys',
@@ -350,7 +377,11 @@ index f0fc9fd..3c0a8f3 100644
  export type SheetState =
    | { kind: 'servers' }
    | { kind: 'add-account'; defaultProvider?: string }
-@@ -136,7 +182,7 @@ function readStoredNavTabs(): TabId[] {
++  | { kind: 'import-accounts' }
+   | { kind: 'account-detail'; account: Account }
+   | { kind: 'model-test'; model: ManageModel }
+   | { kind: 'model-mappings' }
+@@ -136,7 +183,7 @@ function readStoredNavTabs(): TabId[] {
      for (const id of valid) if (!unique.includes(id)) unique.push(id)
      if (!unique.includes('dashboard')) unique.unshift('dashboard')
      if (!unique.includes('settings')) unique.push('settings')
@@ -359,7 +390,7 @@ index f0fc9fd..3c0a8f3 100644
    } catch {
      return [...DEFAULT_NAV_TABS]
    }
-@@ -149,7 +195,7 @@ function saveNavTabs(tabs: TabId[]): TabId[] {
+@@ -149,7 +196,7 @@ function saveNavTabs(tabs: TabId[]): TabId[] {
    }
    if (!unique.includes('dashboard')) unique.unshift('dashboard')
    if (!unique.includes('settings')) unique.push('settings')
@@ -368,7 +399,7 @@ index f0fc9fd..3c0a8f3 100644
    try {
      localStorage.setItem(NAV_TABS_KEY, JSON.stringify(normalized))
    } catch {
-@@ -218,6 +264,30 @@ export const store = {
+@@ -218,6 +265,30 @@ export const store = {
      patchState({ tab: target, sheet: null })
    },
  
@@ -482,7 +513,7 @@ index 32b73d3..fb58948 100644
    )
  }
 diff --git a/desktop-tauri/mobile/src/ui/flclash.css b/desktop-tauri/mobile/src/ui/flclash.css
-index 3906404..a27459e 100644
+index 3906404..52fbda1 100644
 --- a/desktop-tauri/mobile/src/ui/flclash.css
 +++ b/desktop-tauri/mobile/src/ui/flclash.css
 @@ -34,7 +34,37 @@
@@ -533,7 +564,7 @@ index 3906404..a27459e 100644
    --fc-divider: rgba(241, 243, 247, 0.10);
  
    --fc-primary: #60a5fa;
-@@ -613,3 +646,221 @@ textarea {
+@@ -613,3 +646,235 @@ textarea {
    color: var(--fc-on-primary);
    font-weight: 700;
  }
@@ -755,6 +786,164 @@ index 3906404..a27459e 100644
 +/* 端口编辑器：数字输入 + 保存按钮 */
 +.fc-port-editor { display: flex; align-items: center; gap: var(--fc-space-2); }
 +.fc-port-input { width: 92px; flex: none; text-align: center; font-variant-numeric: tabular-nums; }
++
++/* 账号 JSON 导入文本框 */
++.fc-textarea {
++  width: 100%;
++  padding: var(--fc-space-3);
++  border-radius: var(--fc-r-sm);
++  border: 1px solid var(--fc-divider);
++  background: var(--fc-inset);
++  color: var(--fc-text);
++  font-family: var(--ui-font-mono, ui-monospace, monospace);
++  font-size: var(--fc-fs-xs);
++  line-height: var(--fc-lh-normal);
++  resize: vertical;
++}
+diff --git a/desktop-tauri/mobile/src/views/AccountImportSheet.tsx b/desktop-tauri/mobile/src/views/AccountImportSheet.tsx
+new file mode 100644
+index 0000000..48abcce
+--- /dev/null
++++ b/desktop-tauri/mobile/src/views/AccountImportSheet.tsx
+@@ -0,0 +1,102 @@
++import { useState } from 'react'
++import { exportAccounts, importAccounts } from '../core/api'
++import { copyText } from '../core/format'
++import { t } from '../core/i18n'
++import { store, useStore } from '../core/store'
++import { BottomSheet, TonalIconButton } from '../ui/components'
++
++/**
++ * 账号导入 / 导出：对齐桌面端的「批量导入」入口。
++ *
++ * 手机端没法选文件（没有系统文件对话框），所以用**粘贴 JSON** 的方式：
++ * 桌面端「导出账号」得到 JSON → 复制到剪贴板 → 在这里粘贴 → 导入。
++ * 导出的 JSON 顶层是 `{accounts:[...]}`；旧版带 `{success,data}` 信封的
++ * 也能识别（服务端已兼容，见 accounts.rs::envelope_data）。
++ */
++export function AccountImportSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
++  const { sheet } = useStore()
++  const [text, setText] = useState('')
++  const [busy, setBusy] = useState(false)
++  const [result, setResult] = useState<Record<string, unknown> | null>(null)
++  const [error, setError] = useState('')
++
++  // 只有 sheet 类型是 import-accounts 时才真正显示（避免多个 sheet 同时开）
++  const active = open && sheet?.kind === 'import-accounts'
++
++  const doImport = async () => {
++    if (!text.trim()) {
++      setError(t('请先粘贴账号 JSON'))
++      return
++    }
++    setBusy(true)
++    setError('')
++    setResult(null)
++    try {
++      const payload = JSON.parse(text)
++      const res = await importAccounts(payload)
++      setResult(res)
++      store.toast(t('导入完成'), 'success')
++      store.refresh(true)
++    } catch (err) {
++      setError(err instanceof Error ? err.message : t('导入失败'))
++    } finally {
++      setBusy(false)
++    }
++  }
++
++  const doExport = async () => {
++    setBusy(true)
++    try {
++      const data = await exportAccounts()
++      const json = JSON.stringify(data, null, 2)
++      await copyText(json)
++      setText(json)
++      store.toast(t('已导出到剪贴板，可粘贴到桌面端保存'), 'success')
++    } catch (err) {
++      store.toast(err instanceof Error ? err.message : t('导出失败'), 'danger')
++    } finally {
++      setBusy(false)
++    }
++  }
++
++  return (
++    <BottomSheet
++      open={active}
++      title={t('导入 / 导出账号')}
++      onClose={() => { setText(''); setResult(null); setError(''); onClose() }}
++      actions={
++        <TonalIconButton icon='copy' title={t('导出到剪贴板')} disabled={busy} onClick={() => void doExport()} />
++      }
++    >
++      <div className='fc-detail-stack'>
++        <p className='fc-text-sub'>
++          {t('把桌面端导出的账号 JSON 粘贴到下面，点「导入」。导出会复制全部账号到剪贴板。')}
++        </p>
++        <textarea
++          className='fc-textarea'
++          value={text}
++          onChange={event => setText(event.target.value)}
++          placeholder={'{\n  "accounts": [ ... ]\n}'}
++          rows={8}
++          aria-label={t('账号 JSON')}
++          spellCheck={false}
++        />
++        {error ? <div className='fc-error-note'>{error}</div> : null}
++        {result ? (
++          <div className='fc-subsection'>
++            <div className='fc-form-label'>{t('导入结果')}</div>
++            <div className='fc-kv'><span>{t('新增')}</span><span>{String(result.imported ?? result.added ?? 0)}</span></div>
++            <div className='fc-kv'><span>{t('更新')}</span><span>{String(result.updated ?? 0)}</span></div>
++            <div className='fc-kv'><span>{t('跳过')}</span><span>{String(result.skipped ?? 0)}</span></div>
++            {Array.isArray(result.errors) && result.errors.length > 0 ? (
++              <pre className='fc-code'>{(result.errors as string[]).join('\n')}</pre>
++            ) : null}
++          </div>
++        ) : null}
++        <button type='button' className='fc-btn is-primary' disabled={busy || !text.trim()} onClick={() => void doImport()}>
++          {busy ? t('处理中…') : t('导入账号')}
++        </button>
++      </div>
++    </BottomSheet>
++  )
++}
+diff --git a/desktop-tauri/mobile/src/views/AccountsView.tsx b/desktop-tauri/mobile/src/views/AccountsView.tsx
+index d91afa3..655a551 100644
+--- a/desktop-tauri/mobile/src/views/AccountsView.tsx
++++ b/desktop-tauri/mobile/src/views/AccountsView.tsx
+@@ -33,6 +33,7 @@ import {
+   DEFAULT_ACCOUNT_FILTERS,
+   type AccountFilters,
+ } from './AccountsFilterSheet'
++import { AccountImportSheet } from './AccountImportSheet'
+ 
+ const QUICK_FILTERS: ReadonlyArray<{ id: AccountStatusFilter; label: string }> = [
+   { id: 'all', label: '全部' },
+@@ -299,6 +300,11 @@ export function AccountsView() {
+             onClick={handleRefreshExpiring}
+             title={t('刷新临期令牌')}
+           />
++          <TonalIconButton
++            icon='database'
++            title={t('导入 / 导出账号')}
++            onClick={() => store.openSheet({ kind: 'import-accounts' })}
++          />
+           <TonalIconButton
+             icon='plus'
+             label={t('添加')}
+@@ -459,6 +465,11 @@ export function AccountsView() {
+         ))
+       )}
+ 
++      <AccountImportSheet
++        open
++        onClose={() => store.closeSheet()}
++      />
++
+       <AccountsFilterSheet
+         open={filterOpen}
+         filters={filters}
 diff --git a/desktop-tauri/mobile/src/views/AuthView.tsx b/desktop-tauri/mobile/src/views/AuthView.tsx
 index 7dacd64..8a26187 100644
 --- a/desktop-tauri/mobile/src/views/AuthView.tsx
