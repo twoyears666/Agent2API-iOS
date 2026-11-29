@@ -3,43 +3,28 @@
 <plist version="1.0">
 <dict>
   <!--
-    TrollStore 所需的完整权限集。
+    TrollStore 下开 JIT 的**最小**权限集。
 
-    ── 为什么不能只写 JIT 两项 ──────────────────────────────
-    第一版只写了 allow-jit + dynamic-codesigning，结果 App 装上闪退、
-    第一行 Swift 日志都没出来 —— 因为 ldid 用这份 entitlements **替换**
-    了整份权限表，把 TrollStore 必需的 application-identifier /
-    keychain-access-groups 冲掉了，dyld 阶段就挂了。
+    ── 为什么只有两项 ────────────────────────────────────────
+    之前写过 8 项（get-task-allow / task_for_pid-allow /
+    application-identifier / keychain-access-groups /
+    com.apple.developer.default-data-protection …），结果 App 装上
+    **立刻退出且不产生任何 .ips**。
 
-    TrollStore 现在不默认给 JIT，所以必须自己写，但要写全：
-      · get-task-allow / task_for_pid-allow
-        TrollStore 与 JIT 的基础权限，让进程可调试、可取 task port
-      · dynamic-codesigning
-        iOS 上 JIT 的真正开关：允许 mmap(PROT_EXEC) 与运行时改签名
-      · com.apple.security.cs.allow-jit
-        hardened-runtime 语义下的同一件事（TrollStore 环境里无害）
-      · application-identifier / keychain-access-groups
-        不能丢 —— bundle id 决定沙盒与钥匙串归属
-      · com.apple.developer.default-data-protection
-        文件保护等级，Documents 日志要能读
+    那不是崩溃，是 amfid 在 exec 阶段直接拒绝 —— 其中
+    `task_for_pid-allow` 与 `com.apple.developer.default-data-protection`
+    都属于「需要 provisioning profile 或 platform 权限」的私有项，
+    ad-hoc 签名带上它们会被判非法，进程根本不会被创建，
+    所以崩溃报告器也抓不到东西。
+
+    TrollStore 只需要这两项就能让 mmap(PROT_READ|WRITE|PROT_EXEC) 成功：
+      · get-task-allow       允许调试（JIT 的前置）
+      · dynamic-codesigning  iOS 上真正放行可执行内存的开关
+    bundle id 之类由 TrollStore 安装时自己补，不要在这里写。
   -->
   <key>get-task-allow</key>
   <true/>
-  <key>task_for_pid-allow</key>
-  <true/>
   <key>dynamic-codesigning</key>
   <true/>
-  <key>com.apple.security.cs.allow-jit</key>
-  <true/>
-  <key>application-identifier</key>
-  <string>com.agent2api.mobile</string>
-  <key>com.apple.application-identifier</key>
-  <string>com.agent2api.mobile</string>
-  <key>keychain-access-groups</key>
-  <array>
-    <string>com.agent2api.mobile</string>
-  </array>
-  <key>com.apple.developer.default-data-protection</key>
-  <string>NSFileProtectionCompleteUntilFirstUserAuthentication</string>
 </dict>
 </plist>

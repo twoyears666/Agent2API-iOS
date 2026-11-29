@@ -72,7 +72,8 @@ cp -R "$APP_DIR" "$OUT/tipa/Payload/"
 # 所以 app/entitlements/jit.plist 里写全套，主可执行文件用它签，
 # dylib/framework 用普通 ad-hoc（权限是进程级的，挂主二进制就够）。
 EXEC_PATH="$OUT/tipa/Payload/$(basename "$APP_DIR")/$EXEC_NAME"
-ldid -S"$ENT" "$EXEC_PATH"
+# -I 让 code directory 的 identifier 与 bundle id 一致（不加会变成可执行文件名）
+ldid -S"$ENT" -I"$BUNDLE_ID" "$EXEC_PATH"
 find "$OUT/tipa/Payload" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 |
   while IFS= read -r -d '' binary; do
     [ "$binary" = "$EXEC_PATH" ] && continue
@@ -81,8 +82,21 @@ find "$OUT/tipa/Payload" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so
     fi
   done
 ( cd "$OUT/tipa" && zip -qry "../Agent2API-${VERSION}.tipa" Payload )
+
+# ── ②-b 对照包：完全不带 entitlements ──────────────────────
+# 与 3.4.2 那份能跑的包一模一样（普通 ldid -S）。
+# 用来二分：如果这个能启动而上面那个不能，问题就在 entitlements；
+# 如果两个都不能启动，问题在别处（二进制/依赖/TrollStore 安装）。
+find "$OUT/tipa/Payload" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 |
+  while IFS= read -r -d '' binary; do
+    if file -b "$binary" | grep -q 'Mach-O'; then
+      ldid -S "$binary"
+    fi
+  done
+( cd "$OUT/tipa" && zip -qry "../Agent2API-${VERSION}-noent.tipa" Payload )
 rm -rf "$OUT/tipa"
-echo "[pkg] ✅ tipa $(du -h "$OUT/Agent2API-${VERSION}.tipa" | cut -f1)（完整 entitlements，含 JIT）"
+echo "[pkg] ✅ tipa $(du -h "$OUT/Agent2API-${VERSION}.tipa" | cut -f1)（最小 JIT 权限）"
+echo "[pkg] ✅ tipa-noent $(du -h "$OUT/Agent2API-${VERSION}-noent.tipa" | cut -f1)（无权限，对照组）"
 
 # ── ③ deb：越狱安装 ────────────────────────────────────────
 python3 "$here/make-deb.py" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID"

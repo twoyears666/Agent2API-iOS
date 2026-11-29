@@ -141,7 +141,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: agent2api-36-tipa
-          path: dist/*.tipa
+          path: |
+            dist/*.tipa
+            !dist/*-noent.tipa
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent2api-36-tipa-noent
+          path: dist/*-noent.tipa
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
