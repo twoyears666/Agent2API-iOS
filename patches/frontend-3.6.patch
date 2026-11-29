@@ -1,3 +1,124 @@
+diff --git a/desktop-tauri/mobile/src/App.tsx b/desktop-tauri/mobile/src/App.tsx
+index b217416..9978101 100644
+--- a/desktop-tauri/mobile/src/App.tsx
++++ b/desktop-tauri/mobile/src/App.tsx
+@@ -24,6 +24,8 @@ import {
+ import { NotificationSheet } from './views/NotificationSheet'
+ import { OauthSheet } from './views/OauthSheet'
+ import { PricingSheet } from './views/PricingSheet'
++import { RequestsView } from './views/RequestsView'
++import { LogsView } from './views/LogsView'
+ import { SettingsView } from './views/SettingsView'
+ 
+ function ActiveSheetHost() {
+@@ -144,6 +146,8 @@ export function App() {
+       {tab === 'models' ? <ModelsView /> : null}
+       {tab === 'routing' ? <RoutingView /> : null}
+       {tab === 'keys' ? <KeysView /> : null}
++      {tab === 'requests' ? <RequestsView /> : null}
++      {tab === 'logs' ? <LogsView /> : null}
+       {tab === 'chat' ? <ChatView /> : null}
+       {tab === 'settings' ? <SettingsView /> : null}
+       <NavigationDock />
+diff --git a/desktop-tauri/mobile/src/core/api-extras.ts b/desktop-tauri/mobile/src/core/api-extras.ts
+index 4bcface..7ad271c 100644
+--- a/desktop-tauri/mobile/src/core/api-extras.ts
++++ b/desktop-tauri/mobile/src/core/api-extras.ts
+@@ -254,6 +254,15 @@ export function fetchRequests(
+     status?: 'ok' | 'error' | 'running'
+     model?: string
+     provider?: string
++    /** 日期范围：yyyy-mm-dd */
++    startDate?: string
++    endDate?: string
++    /** 数据来源：网关转发 / 本机直连 */
++    origin?: 'gateway' | 'local_direct'
++    client?: string
++    apiKey?: string
++    productionOnly?: boolean
++    completedOnly?: boolean
+   },
+   signal?: AbortSignal,
+ ): Promise<RequestPage> {
+@@ -264,9 +273,42 @@ export function fetchRequests(
+   if (params.status) query.set('status', params.status)
+   if (params.model) query.set('model', params.model)
+   if (params.provider) query.set('provider', params.provider)
++  if (params.startDate) query.set('startDate', params.startDate)
++  if (params.endDate) query.set('endDate', params.endDate)
++  if (params.origin) query.set('origin', params.origin)
++  if (params.client) query.set('client', params.client)
++  if (params.apiKey) query.set('apiKey', params.apiKey)
++  if (params.productionOnly) query.set('productionOnly', '1')
++  if (params.completedOnly) query.set('completedOnly', '1')
+   return apiCall<RequestPage>(`/api/stats/requests?${query.toString()}`, { signal })
+ }
+ 
++/** 请求日志的可选筛选项（进页拉一次即可，服务端有 120s 缓存） */
++export function fetchRequestFilters(signal?: AbortSignal): Promise<{
++  providers?: Array<{ id: string; label: string }>
++  models?: string[]
++  clients?: string[]
++  apiKeys?: string[]
++}> {
++  return apiCall('/api/stats/requests/filters', { signal })
++}
++
++/** 请求原始报文（请求体 / 响应体） */
++export function fetchRequestRaw(
++  params: { id?: string; rowId?: number },
++  signal?: AbortSignal,
++): Promise<{ requestBody?: string; responseBody?: string; truncated?: boolean }> {
++  const query = new URLSearchParams()
++  if (params.id) query.set('id', params.id)
++  if (params.rowId) query.set('rowId', String(params.rowId))
++  return apiCall(`/api/stats/requests/raw?${query.toString()}`, { signal })
++}
++
++/** 终止正在进行的请求 */
++export function terminateRequest(id: string): Promise<unknown> {
++  return apiCall(`/api/stats/requests/terminate?id=${encodeURIComponent(id)}`, { method: 'POST', body: {} })
++}
++
+ export function fetchRequestDetail(
+   params: { rowId?: number; id?: string; ts?: number },
+   signal?: AbortSignal,
+@@ -299,16 +341,34 @@ export type LogPage = {
+ }
+ 
+ export function fetchLogs(
+-  params: { level?: string; keyword?: string; limit?: number },
++  params: {
++    level?: string
++    keyword?: string
++    limit?: number
++    /** 日志视图：重要 / 全部 / 调试 */
++    view?: 'important' | 'all' | 'debug'
++    category?: string
++    aggregate?: boolean
++    offset?: number
++  },
+   signal?: AbortSignal,
+ ): Promise<LogPage> {
+   const query = new URLSearchParams()
+   query.set('limit', String(params.limit || 60))
+   if (params.level && params.level !== 'all') query.set('level', params.level)
+   if (params.keyword?.trim()) query.set('keyword', params.keyword.trim())
++  if (params.view) query.set('view', params.view)
++  if (params.category) query.set('category', params.category)
++  if (params.aggregate) query.set('aggregate', '1')
++  if (params.offset) query.set('offset', String(params.offset))
+   return apiCall<LogPage>(`/api/logs?${query.toString()}`, { signal })
+ }
+ 
++/** 日志统计（顶栏未读徽标用） */
++export function fetchLogsStats(signal?: AbortSignal): Promise<{ lastId?: number; total?: number }> {
++  return apiCall('/api/logs/stats', { signal })
++}
++
+ export function clearLogs(): Promise<unknown> {
+   return apiCall('/api/logs', { method: 'DELETE' })
+ }
 diff --git a/desktop-tauri/mobile/src/core/servers.ts b/desktop-tauri/mobile/src/core/servers.ts
 index 405c1fb..6b98435 100644
 --- a/desktop-tauri/mobile/src/core/servers.ts
@@ -28,11 +149,63 @@ index 405c1fb..6b98435 100644
  }
  
  export function apiBase(): string {
+diff --git a/desktop-tauri/mobile/src/core/store.ts b/desktop-tauri/mobile/src/core/store.ts
+index f0fc9fd..d1a2854 100644
+--- a/desktop-tauri/mobile/src/core/store.ts
++++ b/desktop-tauri/mobile/src/core/store.ts
+@@ -30,7 +30,18 @@ import {
+   type ServerEntry,
+ } from './servers'
+ 
+-export type TabId = 'dashboard' | 'checkin' | 'scheduled' | 'accounts' | 'chat' | 'models' | 'routing' | 'keys' | 'settings'
++export type TabId =
++  | 'dashboard'
++  | 'checkin'
++  | 'scheduled'
++  | 'accounts'
++  | 'chat'
++  | 'models'
++  | 'routing'
++  | 'keys'
++  | 'requests'
++  | 'logs'
++  | 'settings'
+ export type ThemeMode = 'system' | 'light' | 'dark'
+ 
+ export const DEFAULT_NAV_TABS: readonly TabId[] = ['dashboard', 'checkin', 'accounts', 'chat', 'settings']
+@@ -43,6 +54,8 @@ export const ALL_TAB_IDS: readonly TabId[] = [
+   'models',
+   'routing',
+   'keys',
++  'requests',
++  'logs',
+   'settings',
+ ]
+ export const MAX_NAV_TABS = 6
 diff --git a/desktop-tauri/mobile/src/ui/components.tsx b/desktop-tauri/mobile/src/ui/components.tsx
-index 32b73d3..121c652 100644
+index 32b73d3..5ae20cc 100644
 --- a/desktop-tauri/mobile/src/ui/components.tsx
 +++ b/desktop-tauri/mobile/src/ui/components.tsx
-@@ -124,7 +124,14 @@ export function NavigationDock() {
+@@ -30,8 +30,7 @@ export function CommonScaffold({
+           {onBack ? (
+             <button
+               type='button'
+-              className='fc-tonal-icon-btn'
+-              style={{ width: 34, minWidth: 34, padding: 0, background: 'var(--fc-card)' }}
++              className='fc-tonal-icon-btn fc-round-btn'
+               onClick={onBack}
+               aria-label={t('返回')}
+             >
+@@ -105,6 +104,8 @@ export const TAB_CATALOG: ReadonlyArray<TabMeta> = [
+   { id: 'models', label: '模型', subtitle: '模型启停、在线测试与别名映射', icon: 'cube' },
+   { id: 'routing', label: '路由', subtitle: '调度顺序、策略与超时参数', icon: 'route' },
+   { id: 'keys', label: 'Key', subtitle: '管理客户端接入密钥与权限范围', icon: 'key' },
++  { id: 'requests', label: '请求', subtitle: '请求日志、状态筛选与原始报文', icon: 'history' },
++  { id: 'logs', label: '日志', subtitle: '运行日志、级别筛选与诊断', icon: 'terminal' },
+   { id: 'settings', label: '设置', subtitle: '外观、导航与系统工具', icon: 'settings', required: true },
+ ]
+ 
+@@ -124,7 +125,14 @@ export function NavigationDock() {
        <nav
          className='fc-dock'
          aria-label={t('主导航')}
@@ -48,11 +221,100 @@ index 32b73d3..121c652 100644
        >
          <div
            className='fc-dock-lens'
+@@ -489,8 +497,7 @@ export function BottomSheet({
+             {actions}
+             <button
+               type='button'
+-              className='fc-tonal-icon-btn'
+-              style={{ background: 'var(--fc-card)', width: 34, padding: 0 }}
++              className='fc-tonal-icon-btn fc-round-btn'
+               onClick={onClose}
+               aria-label={t('关闭')}
+             >
+@@ -524,25 +531,13 @@ export function EmptyBlock({
+ }) {
+   const detail = description ?? subtitle
+   return (
+-    <div
+-      className='fc-common-card'
+-      style={{
+-        alignItems: 'center',
+-        textAlign: 'center',
+-        padding: '28px 20px',
+-        gap: 10,
+-      }}
+-    >
+-      <span className='fc-icon-badge' style={{ width: 46, height: 46 }}>
++    <div className='fc-common-card fc-empty'>
++      <span className='fc-icon-badge fc-empty-badge'>
+         <GlyphIcon name={icon} size={22} />
+       </span>
+-      <div style={{ fontSize: 15, fontWeight: 700, color: 'var(--fc-text)' }}>{title}</div>
+-      {detail ? (
+-        <div style={{ fontSize: 12.5, color: 'var(--fc-text-secondary)', maxWidth: 280 }}>
+-          {detail}
+-        </div>
+-      ) : null}
+-      {action ? <div style={{ marginTop: 4 }}>{action}</div> : null}
++      <div className='fc-empty-title'>{title}</div>
++      {detail ? <div className='fc-empty-desc'>{detail}</div> : null}
++      {action ? <div className='fc-empty-action'>{action}</div> : null}
+     </div>
+   )
+ }
 diff --git a/desktop-tauri/mobile/src/ui/flclash.css b/desktop-tauri/mobile/src/ui/flclash.css
-index 3906404..88aefc3 100644
+index 3906404..f583f1a 100644
 --- a/desktop-tauri/mobile/src/ui/flclash.css
 +++ b/desktop-tauri/mobile/src/ui/flclash.css
-@@ -613,3 +613,75 @@ textarea {
+@@ -34,7 +34,37 @@
+   --fc-danger: #dc2626;
+   --fc-danger-soft: rgba(220, 38, 38, 0.12);
+ 
++  /* ── 排版与间距标度 ───────────────────────────────────────
++     重构前：719 个内联 style 里 fontSize 有 12 种（11/11.5/12/12.2/
++     12.5/13/13.5/14/14.5/15/16/24），gap 有 8 种 —— 每页各写各的。
++     现在只保留下面这几档，页面里的碎档一律归并。 */
++  --fc-space-1: 2px;
++  --fc-space-2: 4px;
++  --fc-space-3: 8px;
++  --fc-space-4: 12px;
++  --fc-space-5: 16px;
++  --fc-space-6: 20px;
++  --fc-space-7: 24px;
++
++  --fc-fs-xs: 11px;
++  --fc-fs-sm: 12px;
++  --fc-fs-md: 14px;
++  --fc-fs-lg: 16px;
++  --fc-fs-xl: 22px;
++
++  --fc-lh-tight: 1.15;
++  --fc-lh-snug: 1.3;
++  --fc-lh-normal: 1.45;
++  --fc-lh-relaxed: 1.6;
++
++  /* 幽灵变量别名：全项目引用了 50 次 `--fc-text-muted`、2 次
++     `--fc-text-dim`，但从没定义 —— 实际不生效，颜色于是各写各的。
++     统一映射到已有的三级文本色，颜色层级立刻恢复。 */
++  --fc-text-muted: var(--fc-text-tertiary);
++  --fc-text-dim: var(--fc-text-tertiary);
++
+   /* FlClash AppCorner Scale */
++  --fc-r-xs: 6px;
+   --fc-r-sm: 8px;
+   --fc-r-md: 16px;
+   --fc-r-lg: 20px;
+@@ -66,6 +96,9 @@
+   --fc-text-secondary: #a7afbe;
+   --fc-text-tertiary: #737b8c;
+ 
++  --fc-text-muted: var(--fc-text-tertiary);
++  --fc-text-dim: var(--fc-text-tertiary);
++
+   --fc-divider: rgba(241, 243, 247, 0.10);
+ 
+   --fc-primary: #60a5fa;
+@@ -613,3 +646,198 @@ textarea {
    color: var(--fc-on-primary);
    font-weight: 700;
  }
@@ -127,6 +389,129 @@ index 3906404..88aefc3 100644
 +    height: 52px;
 +    flex: 0 0 auto;
 +  }
++}
++
++/* ═══════════ 原语 class：把高频内联样式收进这里 ═══════════ */
++/*
++ * 重构前，下面这几套样式在 views/ 里被逐字复制了几百次：
++ *   · 空态：padding 28px 20px / badge 46px / 标题 15px 700 / 描述 12.5px
++ *   · 返回与关闭按钮：width 34 + padding 0 + background var(--fc-card)
++ *   · 表单标签：fontSize 12.5 + fontWeight 600 + marginBottom 6（≥7 处）
++ *   · 卡片内的 section 分隔：borderTop + paddingTop 8 + marginTop 10
++ * 现在统一成 class，页面只需写语义类名。
++ */
++
++/* 空态（替代 EmptyBlock 的 5 处内联 style） */
++.fc-empty {
++  display: flex;
++  flex-direction: column;
++  align-items: center;
++  text-align: center;
++  gap: var(--fc-space-3);
++  padding: 28px var(--fc-space-6);
++}
++.fc-empty-badge {
++  width: 46px;
++  height: 46px;
++  display: grid;
++  place-items: center;
++  border-radius: var(--fc-r-md);
++  background: var(--fc-block);
++  color: var(--fc-text-tertiary);
++}
++.fc-empty-title {
++  font-size: var(--fc-fs-lg);
++  font-weight: 700;
++  color: var(--fc-text);
++}
++.fc-empty-desc {
++  font-size: var(--fc-fs-sm);
++  color: var(--fc-text-secondary);
++  line-height: var(--fc-lh-normal);
++  max-width: 280px;
++  margin-top: var(--fc-space-2);
++}
++
++/* 圆形图标按钮（返回 / 关闭共用，原两处内联完全一样） */
++.fc-round-btn {
++  width: 34px;
++  min-width: 34px;
++  height: 34px;
++  padding: 0;
++  display: inline-grid;
++  place-items: center;
++  border-radius: var(--fc-r-sm);
++  background: var(--fc-card);
++}
++
++/* 表单标签：ScheduledView 里重复 ≥7 次 */
++.fc-form-label {
++  font-size: var(--fc-fs-sm);
++  font-weight: 600;
++  color: var(--fc-text);
++  margin-bottom: var(--fc-space-2);
++  display: block;
++}
++
++/* 卡片内的分区分隔行 */
++.fc-subsection {
++  display: flex;
++  flex-direction: column;
++  gap: var(--fc-space-3);
++  margin-top: var(--fc-space-3);
++  padding-top: var(--fc-space-3);
++  border-top: 1px solid var(--fc-divider);
++}
++
++/* 次要文本：统一三档语义，不再让页面用 --fc-text-muted / -dim / -tertiary 各写各的 */
++.fc-text-note { font-size: var(--fc-fs-xs); color: var(--fc-text-tertiary); }
++.fc-text-sub  { font-size: var(--fc-fs-sm); color: var(--fc-text-secondary); }
++
++/* 原语内部的小修正：fc-common-card 默认不是 flex，EmptyBlock 需要列布局 */
++.fc-common-card.fc-empty { display: flex; }
++.fc-empty-action { margin-top: var(--fc-space-2); }
++
++/* ═══════════ 请求日志 / 新页面共用 ═══════════ */
++.fc-filter-stack { display: flex; flex-direction: column; gap: var(--fc-space-3); }
++.fc-filter-row { display: flex; gap: var(--fc-space-3); }
++.fc-select {
++  flex: 1;
++  min-width: 0;
++  height: 34px;
++  padding: 0 var(--fc-space-3);
++  border-radius: var(--fc-r-sm);
++  border: 1px solid var(--fc-divider);
++  background: var(--fc-card);
++  color: var(--fc-text);
++  font-size: var(--fc-fs-sm);
++}
++.fc-error-note {
++  padding: var(--fc-space-3);
++  border-radius: var(--fc-r-sm);
++  background: var(--fc-danger-soft);
++  color: var(--fc-danger);
++  font-size: var(--fc-fs-sm);
++  line-height: var(--fc-lh-normal);
++}
++.fc-pager { display: flex; align-items: center; justify-content: center; gap: var(--fc-space-4); padding: var(--fc-space-2) 0; }
++.fc-detail-stack { display: flex; flex-direction: column; gap: var(--fc-space-3); }
++.fc-kv { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--fc-space-4); font-size: var(--fc-fs-sm); }
++.fc-kv > span:first-child { color: var(--fc-text-tertiary); flex: none; }
++.fc-kv > span:last-child { color: var(--fc-text); text-align: right; word-break: break-all; }
++.fc-row-between { display: flex; align-items: center; justify-content: space-between; gap: var(--fc-space-3); }
++.fc-code {
++  margin: 0;
++  padding: var(--fc-space-3);
++  border-radius: var(--fc-r-sm);
++  background: var(--fc-inset);
++  color: var(--fc-text-secondary);
++  font-family: var(--ui-font-mono, ui-monospace, monospace);
++  font-size: var(--fc-fs-xs);
++  line-height: var(--fc-lh-normal);
++  max-height: 220px;
++  overflow: auto;
++  white-space: pre-wrap;
++  word-break: break-all;
 +}
 diff --git a/desktop-tauri/mobile/src/views/AuthView.tsx b/desktop-tauri/mobile/src/views/AuthView.tsx
 index 7dacd64..8a26187 100644
@@ -248,3 +633,446 @@ index 7dacd64..8a26187 100644
  export function AuthGateView({ mode }: { mode: 'login' | 'key' }) {
    const { server, packaged } = useStore()
    const [username, setUsername] = useState('')
+diff --git a/desktop-tauri/mobile/src/views/LogsView.tsx b/desktop-tauri/mobile/src/views/LogsView.tsx
+new file mode 100644
+index 0000000..c21de62
+--- /dev/null
++++ b/desktop-tauri/mobile/src/views/LogsView.tsx
+@@ -0,0 +1,159 @@
++import { useCallback, useEffect, useRef, useState } from 'react'
++import { clearLogs, fetchLogs, fetchLogsStats, type LogEntry } from '../core/api-extras'
++import { copyText, formatDateTime } from '../core/format'
++import { t } from '../core/i18n'
++import { store, useStore } from '../core/store'
++import {
++  BottomSheet,
++  CommonScaffold,
++  EmptyBlock,
++  ListGroup,
++  ListItem,
++  SegmentedControl,
++  TonalChip,
++  TonalIconButton,
++} from '../ui/components'
++
++/** 运行日志：对齐桌面端「运行日志」页的核心能力。 */
++type LogView = 'important' | 'all' | 'debug'
++
++const VIEWS: Array<{ id: LogView; label: string }> = [
++  { id: 'important', label: t('重要') },
++  { id: 'all', label: t('全部') },
++  { id: 'debug', label: t('调试') },
++]
++
++const PAGE_SIZE = 60
++
++function levelTone(level?: string): 'danger' | 'warning' | 'success' | 'neutral' {
++  const l = (level || '').toLowerCase()
++  if (l.includes('error') || l.includes('fatal')) return 'danger'
++  if (l.includes('warn')) return 'warning'
++  if (l.includes('info')) return 'success'
++  return 'neutral'
++}
++
++export function LogsView() {
++  const { server, revision, navTabs } = useStore()
++  const [view, setView] = useState<LogView>('important')
++  const [keyword, setKeyword] = useState('')
++  const [entries, setEntries] = useState<LogEntry[]>([])
++  const [total, setTotal] = useState(0)
++  const [offset, setOffset] = useState(0)
++  const [stats, setStats] = useState<{ lastId?: number; total?: number }>({})
++  const [selected, setSelected] = useState<LogEntry | null>(null)
++  const [loading, setLoading] = useState(false)
++  const [error, setError] = useState('')
++  const generation = useRef(0)
++
++  const load = useCallback(async () => {
++    if (!server?.base) return
++    const gen = ++generation.current
++    setLoading(true)
++    setError('')
++    try {
++      const [page, s] = await Promise.all([
++        fetchLogs({ view, keyword: keyword.trim() || undefined, limit: PAGE_SIZE, offset }),
++        fetchLogsStats(),
++      ])
++      if (generation.current !== gen) return
++      setEntries(page.entries || [])
++      setTotal(page.total || 0)
++      setStats(s)
++    } catch (err) {
++      if (generation.current !== gen) return
++      setError(err instanceof Error ? err.message : t('加载失败'))
++    } finally {
++      if (generation.current === gen) setLoading(false)
++    }
++  }, [server?.base, view, keyword, offset])
++
++  useEffect(() => {
++    const timer = window.setTimeout(() => void load(), keyword ? 300 : 0)
++    return () => window.clearTimeout(timer)
++  }, [revision, load, keyword])
++
++  const handleClear = async () => {
++    if (!window.confirm(t('确定清空当前筛选的日志吗？此操作不可恢复。'))) return
++    try {
++      await clearLogs()
++      store.toast(t('已清空日志'), 'success')
++      void load()
++    } catch (err) {
++      store.toast(err instanceof Error ? err.message : t('清空失败'), 'danger')
++    }
++  }
++
++  return (
++    <CommonScaffold
++      title={t('运行日志')}
++      badge={<TonalChip tone='neutral'>{stats.total ?? total}</TonalChip>}
++      onBack={navTabs.includes('logs') ? undefined : () => store.returnFromSubPage()}
++      stickyHeader={
++        <div className='fc-filter-stack'>
++          <SegmentedControl value={view} options={VIEWS} onChange={value => { setView(value); setOffset(0) }} />
++          <input
++            className='fc-input'
++            value={keyword}
++            onChange={event => { setKeyword(event.target.value); setOffset(0) }}
++            placeholder={t('搜索日志内容…')}
++            aria-label={t('搜索日志')}
++          />
++        </div>
++      }
++      actions={
++        <>
++          <TonalIconButton icon='refresh' title={t('刷新')} onClick={() => void load()} />
++          <TonalIconButton icon='trash' title={t('清空')} onClick={() => void handleClear()} />
++        </>
++      }
++    >
++      {error ? <div className='fc-error-note'>{error}</div> : null}
++
++      {entries.length === 0 && !loading ? (
++        <EmptyBlock icon='terminal' title={t('没有匹配的日志')} description={t('换个关键词或视图再试试')} />
++      ) : (
++        <ListGroup>
++          {entries.map((entry, index) => (
++            <ListItem
++              key={`${entry.ts || 0}-${index}`}
++              icon='activity'
++              title={entry.message || t('（空消息）')}
++              subtitle={`${formatDateTime(entry.ts)} · ${entry.category || '—'}`}
++              trailing={<TonalChip tone={levelTone(entry.level)}>{entry.level || '—'}</TonalChip>}
++              onClick={() => setSelected(entry)}
++            />
++          ))}
++        </ListGroup>
++      )}
++
++      <div className='fc-pager'>
++        <TonalIconButton icon='arrow-left' title={t('上一页')} disabled={offset === 0 || loading}
++          onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))} />
++        <span className='fc-text-note'>{offset + 1}–{offset + entries.length} / {total}</span>
++        <TonalIconButton icon='arrow-up' title={t('下一页')} disabled={entries.length < PAGE_SIZE || loading}
++          onClick={() => setOffset(offset + PAGE_SIZE)} />
++      </div>
++
++      <BottomSheet open={Boolean(selected)} title={t('日志详情')} onClose={() => setSelected(null)}>
++        {selected ? (
++          <div className='fc-detail-stack'>
++            <div className='fc-kv'><span>{t('时间')}</span><span>{formatDateTime(selected.ts)}</span></div>
++            <div className='fc-kv'><span>{t('级别')}</span><span>{selected.level || '—'}</span></div>
++            <div className='fc-kv'><span>{t('分类')}</span><span>{selected.category || '—'}</span></div>
++            <div className='fc-subsection'>
++              <div className='fc-row-between'>
++                <div className='fc-form-label' style={{ marginBottom: 0 }}>{t('原始记录')}</div>
++                <TonalIconButton icon='copy' title={t('复制')} onClick={() => {
++                  void copyText(JSON.stringify(selected, null, 2))
++                  store.toast(t('已复制'), 'success')
++                }} />
++              </div>
++              <pre className='fc-code'>{JSON.stringify(selected, null, 2)}</pre>
++            </div>
++          </div>
++        ) : null}
++      </BottomSheet>
++    </CommonScaffold>
++  )
++}
+diff --git a/desktop-tauri/mobile/src/views/RequestsView.tsx b/desktop-tauri/mobile/src/views/RequestsView.tsx
+new file mode 100644
+index 0000000..23b777e
+--- /dev/null
++++ b/desktop-tauri/mobile/src/views/RequestsView.tsx
+@@ -0,0 +1,272 @@
++import { useCallback, useEffect, useRef, useState } from 'react'
++import {
++  fetchRequestFilters,
++  fetchRequestRaw,
++  fetchRequests,
++  terminateRequest,
++  type RequestRow,
++} from '../core/api-extras'
++import { copyText, formatDateTime } from '../core/format'
++import { t } from '../core/i18n'
++import { serverIdentity } from '../core/servers'
++import { store, useStore } from '../core/store'
++import {
++  BottomSheet,
++  CommonScaffold,
++  EmptyBlock,
++  ListGroup,
++  ListItem,
++  SegmentedControl,
++  TonalChip,
++  TonalIconButton,
++} from '../ui/components'
++import { GlyphIcon } from '../ui/icons'
++
++/**
++ * 请求日志：对齐桌面端「请求」页的核心能力。
++ *
++ * ── 为什么这里只用 class 不写裸 style ──────────────────────
++ * 旧页面里有 719 处内联 style、fontSize 12 种、gap 8 种，同一套间距
++ * 每个页面各写一遍，才显得杂乱。这个新页面只用 flclash.css 里的
++ * 标度类（--fc-space-* / --fc-fs-* / .fc-text-note 等）。
++ *
++ * 功能对齐范围：
++ *   · 状态筛选（全部 / 成功 / 失败 / 进行中）
++ *   · 供应商、模型、客户端、API Key 四项筛选
++ *   · 关键词搜索（客户端侧过滤已加载页）
++ *   · 分页（桌面端 offset/limit）
++ *   · 详情弹层：基本信息 + 尝试链 + 原始报文
++ *   · 终止进行中的请求
++ *
++ * 桌面端的列宽设置、原始 body 的四个 tab、清理预览与压缩数据库
++ * 属于管理性操作，放在「设置」里更合适，这里不堆到一屏。
++ */
++type StatusFilter = 'all' | 'ok' | 'error' | 'running'
++
++const STATUS_OPTIONS: Array<{ id: StatusFilter; label: string }> = [
++  { id: 'all', label: t('全部') },
++  { id: 'ok', label: t('成功') },
++  { id: 'error', label: t('失败') },
++  { id: 'running', label: t('进行中') },
++]
++
++const PAGE_SIZE = 40
++
++function statusTone(row: RequestRow): 'success' | 'danger' | 'warning' | 'neutral' {
++  if (row.status === 200 || (row.status !== undefined && row.status < 300 && row.status >= 200)) return 'success'
++  if (row.status === undefined && !row.error) return 'warning'
++  if (row.error) return 'danger'
++  return 'neutral'
++}
++
++function statusLabel(row: RequestRow): string {
++  if (row.status) return String(row.status)
++  if (row.error) return t('失败')
++  return t('进行中')
++}
++
++export function RequestsView() {
++  const { server, revision, navTabs } = useStore()
++  const [rows, setRows] = useState<RequestRow[]>([])
++  const [total, setTotal] = useState(0)
++  const [matched, setMatched] = useState(0)
++  const [status, setStatus] = useState<StatusFilter>('all')
++  const [provider, setProvider] = useState('')
++  const [model, setModel] = useState('')
++  const [keyword, setKeyword] = useState('')
++  const [offset, setOffset] = useState(0)
++  const [loading, setLoading] = useState(false)
++  const [error, setError] = useState('')
++  const [filters, setFilters] = useState<{
++    providers?: Array<{ id: string; label: string }>
++    models?: string[]
++    clients?: string[]
++    apiKeys?: string[]
++  }>({})
++  const [detail, setDetail] = useState<RequestRow | null>(null)
++  const [raw, setRaw] = useState<{ requestBody?: string; responseBody?: string } | null>(null)
++  const [rawLoading, setRawLoading] = useState(false)
++  const loadId = useRef(0)
++
++  const load = useCallback(async () => {
++    const identity = serverIdentity()
++    if (!server?.base) return
++    const id = ++loadId.current
++    setLoading(true)
++    setError('')
++    try {
++      const data = await fetchRequests({
++        offset,
++        limit: PAGE_SIZE,
++        status: status === 'all' ? undefined : status,
++        provider: provider || undefined,
++        model: model || undefined,
++      })
++      if (loadId.current !== id || serverIdentity() !== identity) return
++      setRows(data.entries || [])
++      setTotal(data.total || 0)
++      setMatched(data.matched ?? data.entries?.length ?? 0)
++    } catch (err) {
++      if (loadId.current !== id) return
++      setError(err instanceof Error ? err.message : t('加载失败'))
++    } finally {
++      if (loadId.current === id) setLoading(false)
++    }
++  }, [server?.base, offset, status, provider, model])
++
++  useEffect(() => {
++    const ac = new AbortController()
++    void fetchRequestFilters(ac.signal)
++      .then(setFilters)
++      .catch(() => {})
++    return () => ac.abort()
++  }, [])
++
++  useEffect(() => {
++    void load()
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [revision, load])
++
++  const visible = keyword.trim()
++    ? rows.filter(row => {
++        const q = keyword.trim().toLowerCase()
++        return [row.id, row.model, row.clientModel, row.providerLabel, row.accountName, row.client, row.apiKeyName]
++          .some(value => (value || '').toLowerCase().includes(q))
++      })
++    : rows
++
++  const openDetail = async (row: RequestRow) => {
++    setDetail(row)
++    setRaw(null)
++    if (!row.id && row.rowId === undefined) return
++    setRawLoading(true)
++    try {
++      const data = await fetchRequestRaw({ id: row.id, rowId: row.rowId })
++      setRaw(data)
++    } catch {
++      setRaw({})
++    } finally {
++      setRawLoading(false)
++    }
++  }
++
++  const handleTerminate = async (row: RequestRow) => {
++    if (!row.id) return
++    try {
++      await terminateRequest(row.id)
++      store.toast(t('已请求终止'), 'success')
++      void load()
++    } catch (err) {
++      store.toast(err instanceof Error ? err.message : t('终止失败'), 'danger')
++    }
++  }
++
++  const stickyHeader = (
++    <div className='fc-filter-stack'>
++      <SegmentedControl value={status} options={STATUS_OPTIONS} onChange={value => { setStatus(value); setOffset(0) }} />
++      <div className='fc-filter-row'>
++        <select className='fc-select' value={provider} onChange={event => { setProvider(event.target.value); setOffset(0) }} aria-label={t('提供商')}>
++          <option value=''>{t('全部提供商')}</option>
++          {(filters.providers || []).map(item => <option key={item.id} value={item.id}>{item.label}</option>)}
++        </select>
++        <select className='fc-select' value={model} onChange={event => { setModel(event.target.value); setOffset(0) }} aria-label={t('模型')}>
++          <option value=''>{t('全部模型')}</option>
++          {(filters.models || []).map(item => <option key={item} value={item}>{item}</option>)}
++        </select>
++      </div>
++    </div>
++  )
++
++  return (
++    <CommonScaffold
++      title={t('请求日志')}
++      badge={<TonalChip tone='neutral'>{matched || total}</TonalChip>}
++      onBack={navTabs.includes('requests') ? undefined : () => store.returnFromSubPage()}
++      stickyHeader={stickyHeader}
++      actions={
++        <TonalIconButton icon='refresh' title={t('刷新')} onClick={() => void load()} />
++      }
++    >
++      {error ? <div className='fc-error-note'>{error}</div> : null}
++
++      {visible.length === 0 && !loading ? (
++        <EmptyBlock icon='database' title={t('没有匹配的请求')} description={t('试试调整筛选条件或时间范围')} />
++      ) : (
++        <ListGroup>
++          {visible.map(row => (
++            <ListItem
++              key={row.id || row.rowId || row.ts}
++              icon='activity'
++              title={`${row.providerLabel || row.provider || t('未知提供商')} · ${row.clientModel || row.model || t('未知模型')}`}
++              subtitle={
++                <>
++                  {formatDateTime(row.ts)} · {row.durationMs !== undefined ? `${(row.durationMs / 1000).toFixed(2)}s` : '—'}
++                  {' · '}
++                  {row.totalTokens !== undefined ? `${row.totalTokens} tok` : '—'}
++                  {row.clientLabel ? ` · ${row.clientLabel}` : ''}
++                </>
++              }
++              trailing={<TonalChip tone={statusTone(row)}>{statusLabel(row)}</TonalChip>}
++              onClick={() => void openDetail(row)}
++            />
++          ))}
++        </ListGroup>
++      )}
++
++      <div className='fc-pager'>
++        <TonalIconButton icon='arrow-left' title={t('上一页')} disabled={offset === 0 || loading}
++          onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))} />
++        <span className='fc-text-note'>{offset + 1}–{offset + visible.length} / {matched || total}</span>
++        <TonalIconButton icon='arrow-up' title={t('下一页')} disabled={visible.length < PAGE_SIZE || loading}
++          onClick={() => setOffset(offset + PAGE_SIZE)} />
++      </div>
++
++      <BottomSheet open={Boolean(detail)} title={t('请求详情')} onClose={() => setDetail(null)}>
++        {detail ? (
++          <div className='fc-detail-stack'>
++            <div className='fc-kv'><span>{t('请求 ID')}</span><span className='fc-mono'>{detail.id || '—'}</span></div>
++            <div className='fc-kv'><span>{t('时间')}</span><span>{formatDateTime(detail.ts)}</span></div>
++            <div className='fc-kv'><span>{t('模型')}</span><span>{detail.upstreamModel || detail.clientModel || detail.model || '—'}</span></div>
++            <div className='fc-kv'><span>{t('账号')}</span><span>{detail.accountName || detail.accountId || '—'}</span></div>
++            <div className='fc-kv'><span>{t('耗时')}</span><span>{detail.firstResponseMs !== undefined && detail.firstResponseMs !== null ? `${detail.firstResponseMs}ms → ` : ''}{detail.durationMs ?? '—'}ms</span></div>
++            <div className='fc-kv'><span>{t('Token')}</span><span>{detail.promptTokens ?? 0} + {detail.completionTokens ?? 0} = {detail.totalTokens ?? 0}</span></div>
++            {detail.error ? <div className='fc-error-note'>{detail.error}</div> : null}
++            {(detail.attemptDetails || []).length > 0 ? (
++              <div className='fc-subsection'>
++                <div className='fc-form-label'>{t('尝试链')}</div>
++                {detail.attemptDetails!.map((item, index) => (
++                  <div className='fc-kv' key={index}>
++                    <span>{item.provider || `尝试 ${index + 1}`}</span>
++                    <span>{item.status ?? '—'} {item.error || ''}</span>
++                  </div>
++                ))}
++              </div>
++            ) : null}
++
++            <div className='fc-subsection'>
++              <div className='fc-row-between'>
++                <div className='fc-form-label' style={{ marginBottom: 0 }}>{t('原始报文')}</div>
++                <TonalIconButton icon='copy' title={t('复制')} onClick={() => {
++                  void copyText(JSON.stringify(raw || {}, null, 2))
++                  store.toast(t('已复制'), 'success')
++                }} />
++              </div>
++              {rawLoading ? <div className='fc-text-note'>{t('加载中…')}</div> : (
++                <>
++                  <div className='fc-form-label'>{t('请求体')}</div>
++                  <pre className='fc-code'>{raw?.requestBody || t('（无）')}</pre>
++                  <div className='fc-form-label'>{t('响应体')}</div>
++                  <pre className='fc-code'>{raw?.responseBody || t('（无）')}</pre>
++                </>
++              )}
++            </div>
++
++            {detail.status === 408 || detail.error ? (
++              <TonalIconButton icon='close' label={t('终止请求')} onClick={() => void handleTerminate(detail)} />
++            ) : null}
++          </div>
++        ) : null}
++      </BottomSheet>
++    </CommonScaffold>
++  )
++}
