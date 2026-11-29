@@ -103,8 +103,20 @@ public final class GatewayBridge: NSObject {
             return "pulley"
         }
 
-        fileLog("JIT 可用（RWX 映射 + 写入 + W^X 转换均成功），wasm 走原生编译")
-        return "cranelift"
+        // ── 探测到 JIT 可用 ≠ 真的能用 ──────────────────────────
+        // 实测：mmap RWX 三项全过、cranelift 编译空 wasm 模块也成功，
+        // 但加载**真实插件**时仍会崩（wasmtime 在 iPhoneOS 上生成机器码的
+        // 内部路径与桌面不同，release 是 panic=abort，一崩整个 App 没了）。
+        // 所以默认一律用 pulley 解释器（不生成机器码，已验证稳定），
+        // JIT 改为显式开关 —— 想要原生速度的用户自己去设置里开，
+        // 出问题能自己关回来。
+        let jitOptIn = UserDefaults.standard.bool(forKey: "agent2api.wasm.jit")
+        if jitOptIn {
+            fileLog("用户已开启 JIT 性能模式，wasm 走原生编译（如崩溃请关闭）")
+            return "cranelift"
+        }
+        fileLog("JIT 可用但默认关闭（稳定优先），wasm 走 pulley 解释器")
+        return "pulley"
     }
 
     static func logURL() -> URL {

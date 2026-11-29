@@ -19,6 +19,8 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
     public let pluginMethods: [CAPPluginMethod] = [
         CAPPluginMethod(name: "setPort", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getPort", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "setJitMode", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getJitMode", returnType: CAPPluginReturnPromise),
     ]
 
     /// 端口配置文件：`Library/Application Support/Agent2API/gateway.port`
@@ -52,6 +54,20 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
         } catch {
             call.reject("保存端口失败：\(error.localizedDescription)")
         }
+    }
+
+    /// JIT 性能模式（默认关：真实插件在 iOS 上 cranelift 会崩，pulley 稳定）
+    @objc func setJitMode(_ call: CAPPluginCall) {
+        guard let enabled = call.getBool("enabled") else {
+            call.reject("缺少 enabled 参数")
+            return
+        }
+        UserDefaults.standard.set(enabled, forKey: "agent2api.wasm.jit")
+        call.resolve(["enabled": enabled, "restartRequired": true])
+    }
+
+    @objc func getJitMode(_ call: CAPPluginCall) {
+        call.resolve(["enabled": UserDefaults.standard.bool(forKey: "agent2api.wasm.jit")])
     }
 
     @objc func getPort(_ call: CAPPluginCall) {
