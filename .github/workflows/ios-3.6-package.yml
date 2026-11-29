@@ -99,6 +99,7 @@ jobs:
           cp repo/app/GatewayViewController.swift "$APP/"
           cp repo/app/agent2api_ios.h "$APP/"
           cp repo/app/App-Bridging-Header.h "$APP/"
+          cp repo/app/GatewaySettingsPlugin.swift "$APP/"
           # 3.6 的控制器同样是**代码**建的，不是 Storyboard
           SD="$APP/SceneDelegate.swift"
           sed -i '' 's/rootViewController = AppBridgeViewController()/rootViewController = GatewayViewController()/' "$SD"

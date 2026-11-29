@@ -45,6 +45,14 @@ public final class GatewayBridge: NSObject {
     /// 撞车的概率更低，也不会和常见的本地开发服务抢位置。
     private static let ports: [UInt16] = [3066, 3067, 3068, 3069, 3070]
 
+    /// 本次启动实际要试的端口：用户保存过就优先，否则用默认序列。
+    private static func candidatePorts() -> [UInt16] {
+        var list: [UInt16] = []
+        if let saved = GatewaySettingsPlugin.readPort() { list.append(saved) }
+        for port in ports where !list.contains(port) { list.append(port) }
+        return list
+    }
+
     private(set) var port: UInt16 = 0
     private(set) var lastError: String?
 
@@ -198,8 +206,9 @@ public final class GatewayBridge: NSObject {
         Self.fileLog("配置目录 \(home.path)")
         Self.fileLog("日志文件 \(logPath)")
         Self.fileLog("wasm 后端 \(strategy ?? "默认（cranelift）")")
+        Self.fileLog("候选端口 \(Self.candidatePorts().map(String.init).joined(separator: ", "))")
 
-        for candidate in Self.ports {
+        for candidate in Self.candidatePorts() {
             let code = home.path.withCString { homePtr in
                 logPath.withCString { logPtr in
                     if let strategy {

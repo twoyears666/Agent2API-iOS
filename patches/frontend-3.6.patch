@@ -134,10 +134,10 @@ index 4bcface..7ad271c 100644
  }
 diff --git a/desktop-tauri/mobile/src/core/api-plugins.ts b/desktop-tauri/mobile/src/core/api-plugins.ts
 new file mode 100644
-index 0000000..6cefea6
+index 0000000..067084e
 --- /dev/null
 +++ b/desktop-tauri/mobile/src/core/api-plugins.ts
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,107 @@
 +/**
 + * 网关插件 API（手机端）。
 + *
@@ -164,6 +164,12 @@ index 0000000..6cefea6
 +  installedAt: number
 +  entryPresent?: boolean
 +  protocol?: number
++  /** 包图标（data:image/png;base64,…）；没有就退回通用图标 */
++  icon?: string | null
++  /** 包主页 */
++  homepage?: string | null
++  /** 提供商分类：agent（编码 Agent）/ web（网页服务） */
++  providerCategory?: 'agent' | 'web'
 +  supportState?: 'supported' | 'legacy_unsupported'
 +  compatibilityError?: string | null
 +  unavailableReason?: string | null
@@ -186,6 +192,19 @@ index 0000000..6cefea6
 +  catalog?: { plugins?: StorePlugin[]; items?: StorePlugin[]; [key: string]: unknown }
 +  updates?: Array<{ id: string; version?: string }>
 +  operations?: Array<{ id: string; state: string; message?: string }>
++  /** 脚本插件包（JS 运行时，区别于 wasm 包） */
++  scripts?: {
++    packages?: Array<{
++      id: string
++      name?: string
++      version?: string
++      enabled?: boolean
++      icon?: string | null
++      description?: string | null
++      source?: string
++    }>
++    runtime?: { installed?: boolean; version?: string; error?: string | null }
++  }
 +  target?: string
 +  protocol?: number
 +  pluginsDir?: string
@@ -463,7 +482,7 @@ index 32b73d3..fb58948 100644
    )
  }
 diff --git a/desktop-tauri/mobile/src/ui/flclash.css b/desktop-tauri/mobile/src/ui/flclash.css
-index 3906404..2193bd2 100644
+index 3906404..a27459e 100644
 --- a/desktop-tauri/mobile/src/ui/flclash.css
 +++ b/desktop-tauri/mobile/src/ui/flclash.css
 @@ -34,7 +34,37 @@
@@ -514,7 +533,7 @@ index 3906404..2193bd2 100644
    --fc-divider: rgba(241, 243, 247, 0.10);
  
    --fc-primary: #60a5fa;
-@@ -613,3 +646,208 @@ textarea {
+@@ -613,3 +646,221 @@ textarea {
    color: var(--fc-on-primary);
    font-weight: 700;
  }
@@ -528,7 +547,7 @@ index 3906404..2193bd2 100644
 + * 触发条件同前：够宽 + 够高 + 横屏。iPhone 横屏不命中（高度不够）。
 + */
 +@media (orientation: landscape) and (min-width: 700px) and (min-height: 600px) {
-+  :root { --fc-rail-w: 66px; }
++  :root { --fc-rail-w: 76px; }
 +
 +  /*
 +   * 整个视图让开侧栏 —— **只加一次**，加在 .fc-app-shell 上。
@@ -723,6 +742,19 @@ index 3906404..2193bd2 100644
 +.fc-metric-label { font-size: var(--fc-fs-xs); color: var(--fc-text-tertiary); }
 +.fc-metric-value { font-size: var(--fc-fs-xl); font-weight: 700; color: var(--fc-text); font-variant-numeric: tabular-nums; }
 +.fc-mt-2 { margin-top: var(--fc-space-2); }
++
++/* 插件图标：桌面端 pack.icon 是 data URI，这里直接显示 */
++.fc-pack-icon { width: 36px; height: 36px; border-radius: var(--fc-r-sm); object-fit: cover; flex: none; }
++.fc-pack-icon-lg { width: 52px; height: 52px; border-radius: var(--fc-r-md); object-fit: cover; flex: none; }
++.fc-pack-icon-ph {
++  display: grid; place-items: center;
++  background: var(--fc-block); color: var(--fc-primary); font-weight: 700;
++}
++.fc-pack-detail-head { display: flex; align-items: center; gap: var(--fc-space-4); }
++
++/* 端口编辑器：数字输入 + 保存按钮 */
++.fc-port-editor { display: flex; align-items: center; gap: var(--fc-space-2); }
++.fc-port-input { width: 92px; flex: none; text-align: center; font-variant-numeric: tabular-nums; }
 diff --git a/desktop-tauri/mobile/src/views/AuthView.tsx b/desktop-tauri/mobile/src/views/AuthView.tsx
 index 7dacd64..8a26187 100644
 --- a/desktop-tauri/mobile/src/views/AuthView.tsx
@@ -1033,10 +1065,10 @@ index b19511b..c0a2481 100644
        const next = [...navTabs]
 diff --git a/desktop-tauri/mobile/src/views/PluginsView.tsx b/desktop-tauri/mobile/src/views/PluginsView.tsx
 new file mode 100644
-index 0000000..e902d18
+index 0000000..e57b9b0
 --- /dev/null
 +++ b/desktop-tauri/mobile/src/views/PluginsView.tsx
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,252 @@
 +import { useCallback, useEffect, useState } from 'react'
 +import {
 +  fetchPluginStore,
@@ -1069,16 +1101,17 @@ index 0000000..e902d18
 + * 3.6 的插件是 wasm 优先、平台无关，所以手机上也能在线装。
 + * 页面分两段：已安装（启用/停用、逐 provider 开关、卸载）与商店（安装）。
 + */
-+type View = 'installed' | 'store'
++type View = 'wasm' | 'script' | 'store'
 +
 +const VIEWS: Array<{ id: View; label: string }> = [
-+  { id: 'installed', label: t('已安装') },
++  { id: 'wasm', label: t('插件包') },
++  { id: 'script', label: t('脚本') },
 +  { id: 'store', label: t('商店') },
 +]
 +
 +export function PluginsView() {
 +  const { server, revision, navTabs } = useStore()
-+  const [view, setView] = useState<View>('installed')
++  const [view, setView] = useState<View>('wasm')
 +  const [data, setData] = useState<PluginsPayload | null>(null)
 +  const [storePlugins, setStorePlugins] = useState<StorePlugin[]>([])
 +  const [keyword, setKeyword] = useState('')
@@ -1152,7 +1185,7 @@ index 0000000..e902d18
 +      }
 +      actions={<TonalIconButton icon='refresh' title={t('刷新')} onClick={() => void load()} />}
 +    >
-+      {view === 'installed' ? (
++      {view === 'wasm' ? (
 +        visiblePacks.length === 0 && !loading ? (
 +          <EmptyBlock
 +            icon='cube'
@@ -1165,7 +1198,11 @@ index 0000000..e902d18
 +            {visiblePacks.map(pack => (
 +              <ListItem
 +                key={pack.id}
-+                icon='cube'
++                leading={
++                  pack.icon
++                    ? <img src={pack.icon} alt='' className='fc-pack-icon' />
++                    : <span className='fc-pack-icon fc-pack-icon-ph'>{(pack.name || pack.id).slice(0, 1).toUpperCase()}</span>
++                }
 +                title={pack.name || pack.id}
 +                subtitle={
 +                  <>
@@ -1185,6 +1222,29 @@ index 0000000..e902d18
 +            ))}
 +          </ListGroup>
 +        )
++      ) : view === 'script' ? (
++        /* 脚本插件：JS 运行时，跟 wasm 包是两套体系 */
++        (data?.scripts?.packages || []).length === 0 ? (
++          <EmptyBlock
++            icon='terminal'
++            title={t('还没有安装脚本插件')}
++            description={data?.scripts?.runtime?.installed
++              ? t('可以到商店或桌面端安装脚本插件')
++              : t('脚本运行时未安装，请先在桌面端初始化')}
++          />
++        ) : (
++          <ListGroup>
++            {(data?.scripts?.packages || []).map((item, index) => (
++              <ListItem
++                key={item.id || index}
++                icon='terminal'
++                title={item.name || item.id}
++                subtitle={`${item.version || '—'} · ${item.source || t('本地脚本')}`}
++                trailing={<TonalChip tone={item.enabled ? 'success' : 'neutral'}>{item.enabled ? t('已启用') : t('已停用')}</TonalChip>}
++              />
++            ))}
++          </ListGroup>
++        )
 +      ) : visibleStore.length === 0 ? (
 +        <EmptyBlock icon='globe' title={t('商店暂时没有插件')} description={t('下拉刷新或稍后再试')} />
 +      ) : (
@@ -1194,7 +1254,7 @@ index 0000000..e902d18
 +            return (
 +              <ListItem
 +                key={item.id}
-+                icon='gift'
++                leading={<span className='fc-pack-icon fc-pack-icon-ph'>{(item.name || item.id).slice(0, 1).toUpperCase()}</span>}
 +                title={item.name || item.id}
 +                subtitle={item.description || item.notes || `v${item.version || '—'}`}
 +                trailing={
@@ -1215,7 +1275,17 @@ index 0000000..e902d18
 +      <BottomSheet open={Boolean(detail)} title={detail?.name || t('插件详情')} onClose={() => setDetail(null)}>
 +        {detail ? (
 +          <div className='fc-detail-stack'>
++            <div className='fc-pack-detail-head'>
++              {detail.icon
++                ? <img src={detail.icon} alt='' className='fc-pack-icon-lg' />
++                : <span className='fc-pack-icon-lg fc-pack-icon-ph'>{(detail.name || detail.id).slice(0, 1).toUpperCase()}</span>}
++              <div>
++                <div className='fc-empty-title'>{detail.name || detail.id}</div>
++                <div className='fc-text-note'>{detail.description || ''}</div>
++              </div>
++            </div>
 +            <div className='fc-kv'><span>{t('版本')}</span><span>v{detail.version}</span></div>
++            <div className='fc-kv'><span>{t('类型')}</span><span>{detail.providerCategory === 'web' ? t('Web 服务') : t('编码 Agent')}</span></div>
 +            <div className='fc-kv'><span>{t('协议')}</span><span>{(detail as PackSummary & { protocol?: number }).protocol ?? '—'}</span></div>
 +            <div className='fc-kv'><span>{t('签名')}</span><span>{detail.signed ? t('已签名') : t('未签名')}</span></div>
 +            {detail.compatibilityError ? <div className='fc-error-note'>{detail.compatibilityError}</div> : null}
@@ -1665,3 +1735,95 @@ index 0000000..23b777e
 +    </CommonScaffold>
 +  )
 +}
+diff --git a/desktop-tauri/mobile/src/views/SettingsView.tsx b/desktop-tauri/mobile/src/views/SettingsView.tsx
+index 29b7023..5420616 100644
+--- a/desktop-tauri/mobile/src/views/SettingsView.tsx
++++ b/desktop-tauri/mobile/src/views/SettingsView.tsx
+@@ -68,6 +68,8 @@ export function SettingsView() {
+   const [storage, setStorage] = useState<StorageSummary | null>(null)
+   const [compacting, setCompacting] = useState(false)
+   const [probing, setProbing] = useState(false)
++  const [gatewayPort, setGatewayPort] = useState(3066)
++  const [portDraft, setPortDraft] = useState('3066')
+   const [gatewayVer, setGatewayVer] = useState<string>('')
+ 
+   const [updatePhase, setUpdatePhase] = useState<
+@@ -85,6 +87,16 @@ export function SettingsView() {
+     })
+   }, [])
+ 
++  // 读取网关端口（原生插件保存的值，默认 3066）
++  useEffect(() => {
++    const cap = (window as Window & {
++      Capacitor?: { Plugins?: { GatewaySettings?: { getPort?: () => Promise<{ port?: number }> } } }
++    }).Capacitor
++    void cap?.Plugins?.GatewaySettings?.getPort?.().then(res => {
++      if (res?.port) { setGatewayPort(res.port); setPortDraft(String(res.port)) }
++    }).catch(() => {})
++  }, [])
++
+   useEffect(() => {
+     if (!mobileUpdate) {
+       setUpdateInfo(null)
+@@ -229,6 +241,28 @@ export function SettingsView() {
+   ]
+   const currentLocaleLabel = localeList.find(o => o.value === currentLocale)?.label || t('跟随系统')
+   const chineseActive = isChineseUnits()
++  const saveGatewayPort = async () => {
++    const port = Number(portDraft)
++    if (!Number.isInteger(port) || port < 1024 || port > 65535) {
++      store.toast('端口必须是 1024–65535 之间的整数', 'danger')
++      return
++    }
++    const cap = (window as Window & {
++      Capacitor?: { Plugins?: { GatewaySettings?: { setPort?: (o: { port: number }) => Promise<unknown> } } }
++    }).Capacitor
++    if (!cap?.Plugins?.GatewaySettings?.setPort) {
++      store.toast('当前不是原生壳，无法修改端口', 'danger')
++      return
++    }
++    try {
++      await cap.Plugins.GatewaySettings.setPort({ port })
++      setGatewayPort(port)
++      store.toast(`端口已设为 ${port}，重启 App 后生效`, 'success')
++    } catch (err) {
++      store.toast(err instanceof Error ? err.message : '保存端口失败', 'danger')
++    }
++  }
++
+   const navSummary = navTabs.map(id => t(getTabMeta(id).label)).join(' · ')
+ 
+   return (
+@@ -299,6 +333,32 @@ export function SettingsView() {
+         />
+       </ListGroup>
+ 
++      <ListGroup>
++        <ListItem
++          icon='forwarding'
++          title='网关监听端口'
++          subtitle={`当前 ${gatewayPort} · 修改后重启 App 生效`}
++          trailing={
++            <div className='fc-port-editor'>
++              <input
++                className='fc-select fc-port-input'
++                type='number'
++                min={1024}
++                max={65535}
++                value={portDraft}
++                onChange={event => setPortDraft(event.target.value)}
++                aria-label='网关端口'
++              />
++              <button type='button' className='fc-btn is-sm is-pill'
++                disabled={portDraft === String(gatewayPort)}
++                onClick={() => void saveGatewayPort()}>
++                保存
++              </button>
++            </div>
++          }
++        />
++      </ListGroup>
++
+       <SectionHeader title='监控与转发' />
+       <ListGroup>
+         <ListItem

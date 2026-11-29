@@ -36,7 +36,7 @@ abort '工程里没有 App target' if target.nil?
 group = project.main_group.find_subpath('App', true)
 
 # ── Swift 源文件 ────────────────────────────────────────────
-%w[GatewayBridge.swift GatewayViewController.swift].each do |name|
+%w[GatewayBridge.swift GatewayViewController.swift GatewaySettingsPlugin.swift].each do |name|
   source = File.join(app_dir, name)
   abort "找不到 #{source}" unless File.exist?(source)
   next if group.files.any? { |f| f.display_name == name }

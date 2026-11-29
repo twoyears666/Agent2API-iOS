@@ -30,7 +30,8 @@ import WebKit
  `ImageSaverPlugin.swift` 的 `capacitorDidLoad`）。直接继承
  `CAPBridgeViewController` 并顶替掉那个类名，会把插件注册一起弄丢 ——
  表现是「保存助手图片」悄悄失效。
- 所以这里继承它、只加网关启动，`capacitorDidLoad` 沿父类走。
+ 所以这里继承它、只加网关启动；`capacitorDidLoad` 调 super 保住
+ ImageSaver 插件，再注册我们自己的 GatewaySettings（端口设置）。
 
  ── 怎么接进工程 ───────────────────────────────────────────
  CI 会 `sed` 掉 `Main.storyboard` 里的 `AppBridgeViewController` →
@@ -38,6 +39,12 @@ import WebKit
  手工接入时同样改这一处 Custom Class。
  */
 final class GatewayViewController: AppBridgeViewController {
+
+    // 注册端口设置插件：前端通过 GatewaySettings.setPort() 写端口文件
+    override func capacitorDidLoad() {
+        super.capacitorDidLoad()
+        bridge?.registerPluginInstance(GatewaySettingsPlugin())
+    }
 
     override func viewDidLoad() {
         // ① 先把网关拉起来（阻塞约 1 秒，首次启动会开库、读配置、登记插件包）

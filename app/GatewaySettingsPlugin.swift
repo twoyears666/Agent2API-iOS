@@ -1,0 +1,63 @@
+import Foundation
+import Capacitor
+
+/**
+ * 给前端暴露网关设置（目前只有监听端口）。
+ *
+ * ── 为什么用 Capacitor 插件而不是写 localStorage ──────────
+ * 网关是在 WebView 创建**之前**启动的 —— Swift 拿不到 JS 的 localStorage。
+ * 所以设置要落到一个 Swift 能读的沙盒文件里。Capacitor 插件正好是
+ * JS ↔ Swift 的桥，前端调 `GatewaySettings.setPort({port})`，Swift 写文件，
+ * 下次启动 Agent2API 时读同一个文件。
+ *
+ * 端口改动**重启生效**：运行中的 axum 监听已经绑死了，不能热切换。
+ */
+@objc(GatewaySettingsPlugin)
+public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
+    public let identifier = "GatewaySettingsPlugin"
+    public let jsName = "GatewaySettings"
+    public let pluginMethods: [CAPPluginMethod] = [
+        CAPPluginMethod(name: "setPort", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getPort", returnType: CAPPluginReturnPromise),
+    ]
+
+    /// 端口配置文件：`Library/Application Support/Agent2API/gateway.port`
+    /// 与配置目录同源（网关的 db 也在这里），卸载 App 时一起清掉。
+    private static var portFile: URL {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return support.appendingPathComponent("Agent2API/gateway.port")
+    }
+
+    /// Swift 侧读端口（GatewayBridge 启动前调用）。
+    /// 返回 nil 表示没配置过，用默认值。
+    static func readPort() -> UInt16? {
+        guard let text = try? String(contentsOf: portFile, encoding: .utf8),
+              let port = UInt16(text.trimmingCharacters(in: .whitespacesAndNewlines)),
+              port >= 1024 else { return nil }
+        return port
+    }
+
+    @objc func setPort(_ call: CAPPluginCall) {
+        guard let value = call.getInt("port"), value >= 1024, value <= 65535 else {
+            call.reject("端口必须是 1024–65535 之间的整数")
+            return
+        }
+        do {
+            try FileManager.default.createDirectory(
+                at: Self.portFile.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+            )
+            try String(value).write(to: Self.portFile, atomically: true, encoding: .utf8)
+            call.resolve(["port": value, "restartRequired": true])
+        } catch {
+            call.reject("保存端口失败：\(error.localizedDescription)")
+        }
+    }
+
+    @objc func getPort(_ call: CAPPluginCall) {
+        call.resolve([
+            "port": Self.readPort() ?? 3066,
+            "running": GatewayBridge.shared.baseURL ?? NSNull(),
+        ])
+    }
+}
