@@ -62,22 +62,40 @@ public final class GatewayBridge: NSObject {
     /// 探测本进程有没有 JIT 能力，返回该用的 wasm 后端。
     ///
     /// ── 为什么用 mmap 探测而不是看 entitlements ────────────────
-    /// 签名里有没有 `dynamic-codesigning` 在运行时读不到（也没有公开 API）。
-    /// 但「能不能拿到可执行内存」是可以直接试的：普通 App 上
-    /// `mmap(PROT_READ|PROT_WRITE|PROT_EXEC)` 会被内核拒掉（W^X），
-    /// TrollStore / 越狱环境则放行。试一次就知道该走哪条路。
+    /// 签名里带了什么权限，运行时读不到（没有公开 API）。但「能不能拿到
+    /// 可执行内存」可以直接试 —— 这正是 JIT 的唯一硬前提。
     ///
-    /// 失败一律退回解释器：慢，但插件能跑，而不是白屏。
+    /// ── 探测要覆盖完整的三步 ──────────────────────────────────
+    /// 只试 `mmap(PROT_EXEC)` 不够：有些配置允许映射但禁止把它转成可执行。
+    /// 所以走一遍 JIT 真正要做的事：
+    ///   ① mmap 一块 RWX 匿名页
+    ///   ② 往里写一条 arm64 指令（`ret`）
+    ///   ③ mprotect 成 RX（W^X 转换）
+    /// 三步都成功才算有 JIT。**不执行**那段代码 —— 万一平台骗人，
+    /// 执行会直接段错误闪退，而探测失败只该导致「退到解释器」。
+    ///
+    /// 关掉沙盒（TrollStore 的 `no-sandbox` + `platform-application`）之后
+    /// 这三步都会放行；普通侧载 ipa 在 ① 就被拒。
     private static func wasmStrategy() -> String? {
         let size = Int(getpagesize())
         let ptr = mmap(nil, size, PROT_READ | PROT_WRITE | PROT_EXEC,
                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
-        if ptr == MAP_FAILED {
-            fileLog("JIT 不可用（mmap RWX 被拒），wasm 走解释器")
+        guard ptr != MAP_FAILED else {
+            fileLog("JIT 不可用（mmap RWX 被拒 errno=\(errno)），wasm 走解释器")
             return "pulley"
         }
-        munmap(ptr, size)
-        fileLog("JIT 可用，wasm 走原生编译")
+        defer { munmap(ptr, size) }
+
+        // ② 写一条 arm64 的 `ret`（0xD65F03C0），确认这块内存真的可写
+        ptr!.assumingMemoryBound(to: UInt32.self).pointee = 0xD65F03C0
+
+        // ③ 转成 RX，确认 W^X 转换被允许
+        if mprotect(ptr, size, PROT_READ | PROT_EXEC) != 0 {
+            fileLog("JIT 不可用（mprotect RX 被拒 errno=\(errno)），wasm 走解释器")
+            return "pulley"
+        }
+
+        fileLog("JIT 可用（RWX 映射 + 写入 + W^X 转换均成功），wasm 走原生编译")
         return "cranelift"
     }
 
