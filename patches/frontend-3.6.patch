@@ -49,10 +49,10 @@ index 32b73d3..121c652 100644
          <div
            className='fc-dock-lens'
 diff --git a/desktop-tauri/mobile/src/ui/flclash.css b/desktop-tauri/mobile/src/ui/flclash.css
-index 3906404..1ea349a 100644
+index 3906404..88aefc3 100644
 --- a/desktop-tauri/mobile/src/ui/flclash.css
 +++ b/desktop-tauri/mobile/src/ui/flclash.css
-@@ -613,3 +613,69 @@ textarea {
+@@ -613,3 +613,75 @@ textarea {
    color: var(--fc-on-primary);
    font-weight: 700;
  }
@@ -68,15 +68,29 @@ index 3906404..1ea349a 100644
 +@media (orientation: landscape) and (min-width: 700px) and (min-height: 600px) {
 +  :root { --fc-rail-w: 66px; }
 +
-+  /* 正文区域：所有 view 的根容器都收进 66px 右边距，避免被侧栏盖住 */
-+  .fc-view,
-+  .fc-page,
-+  .fc-page-inner,
-+  .fc-scroll-body,
-+  [data-screen] {
-+    padding-left: calc(var(--fc-rail-w) + 12px) !important;
++  /*
++   * 整个视图让开侧栏 —— **只加一次**，加在 .fc-app-shell 上。
++   *
++   * 之前的写法是给 .fc-view/.fc-page/.fc-scroll-body/[data-screen] 分别加
++   * padding，结果同一个屏幕上叠加了几层偏移，左右还各留一大片空白；
++   * 再加上给每个子元素单独 max-width:820 + margin:auto，每块各自居中，
++   * 左边缘参差不齐 —— 就是「左右大空白、还不对齐」。
++   *
++   * 现在只改最外层：所有内容共用同一条左边线，内部布局完全不动。
++   */
++  .fc-app-shell {
++    padding-left: calc(var(--fc-rail-w) + env(safe-area-inset-left, 0px));
 +  }
 +
++  /* 宽屏上左右留 20px 就够（原来是 16px + 侧栏偏移，显得挤） */
++  .fc-scroll-body {
++    padding-left: 20px;
++    padding-right: 20px;
++    /* 密度：行间距从 14 收到 10，一屏能多放两行 */
++    gap: 10px;
++  }
++
++  /* ── dock：底部悬浮条 → 左侧细条 ────────────────────────── */
 +  .fc-dock-wrap {
 +    left: 0;
 +    right: auto;
@@ -99,8 +113,7 @@ index 3906404..1ea349a 100644
 +    border-radius: var(--fc-r-lg);
 +  }
 +
-+  /* 指示器从「横条」变「竖条」：原来是 translateX(activeIdx*100%)，
-+     改成 translateY。宽度是整条，高度是一格。 */
++  /* 指示器从横条变竖条 */
 +  .fc-dock-lens {
 +    top: 4px;
 +    bottom: auto;
@@ -113,13 +126,6 @@ index 3906404..1ea349a 100644
 +  .fc-dock-item {
 +    height: 52px;
 +    flex: 0 0 auto;
-+  }
-+
-+  /* 正文限宽：iPad 横屏有 1000+px，手机布局拉满会很难读 */
-+  .fc-scroll-body > *,
-+  .fc-page > * {
-+    max-width: 820px;
-+    margin-inline: auto;
 +  }
 +}
 diff --git a/desktop-tauri/mobile/src/views/AuthView.tsx b/desktop-tauri/mobile/src/views/AuthView.tsx
