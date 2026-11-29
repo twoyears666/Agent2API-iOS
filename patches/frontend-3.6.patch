@@ -1,18 +1,19 @@
 diff --git a/desktop-tauri/mobile/src/App.tsx b/desktop-tauri/mobile/src/App.tsx
-index b217416..4b34443 100644
+index b217416..01c7696 100644
 --- a/desktop-tauri/mobile/src/App.tsx
 +++ b/desktop-tauri/mobile/src/App.tsx
-@@ -24,6 +24,9 @@ import {
+@@ -24,6 +24,10 @@ import {
  import { NotificationSheet } from './views/NotificationSheet'
  import { OauthSheet } from './views/OauthSheet'
  import { PricingSheet } from './views/PricingSheet'
 +import { RequestsView } from './views/RequestsView'
 +import { LogsView } from './views/LogsView'
 +import { PluginsView } from './views/PluginsView'
++import { ReportView } from './views/ReportView'
  import { SettingsView } from './views/SettingsView'
  
  function ActiveSheetHost() {
-@@ -76,6 +79,8 @@ export function App() {
+@@ -76,6 +80,8 @@ export function App() {
    const { tab, packaged, server, authLost } = useStore()
  
    useEffect(() => {
@@ -21,13 +22,14 @@ index b217416..4b34443 100644
      if (server?.base) {
        void store.refresh(true)
      }
-@@ -144,6 +149,9 @@ export function App() {
+@@ -144,6 +150,10 @@ export function App() {
        {tab === 'models' ? <ModelsView /> : null}
        {tab === 'routing' ? <RoutingView /> : null}
        {tab === 'keys' ? <KeysView /> : null}
 +      {tab === 'requests' ? <RequestsView /> : null}
 +      {tab === 'logs' ? <LogsView /> : null}
 +      {tab === 'plugins' ? <PluginsView /> : null}
++      {tab === 'report' ? <ReportView /> : null}
        {tab === 'chat' ? <ChatView /> : null}
        {tab === 'settings' ? <SettingsView /> : null}
        <NavigationDock />
@@ -255,10 +257,10 @@ index 405c1fb..6b98435 100644
  
  export function apiBase(): string {
 diff --git a/desktop-tauri/mobile/src/core/store.ts b/desktop-tauri/mobile/src/core/store.ts
-index f0fc9fd..61fa2fd 100644
+index f0fc9fd..3c0a8f3 100644
 --- a/desktop-tauri/mobile/src/core/store.ts
 +++ b/desktop-tauri/mobile/src/core/store.ts
-@@ -30,10 +30,31 @@ import {
+@@ -30,10 +30,32 @@ import {
    type ServerEntry,
  } from './servers'
  
@@ -275,6 +277,7 @@ index f0fc9fd..61fa2fd 100644
 +  | 'requests'
 +  | 'logs'
 +  | 'plugins'
++  | 'report'
 +  | 'settings'
  export type ThemeMode = 'system' | 'light' | 'dark'
  
@@ -291,13 +294,14 @@ index f0fc9fd..61fa2fd 100644
  export const ALL_TAB_IDS: readonly TabId[] = [
    'dashboard',
    'checkin',
-@@ -43,11 +64,34 @@ export const ALL_TAB_IDS: readonly TabId[] = [
+@@ -43,11 +65,35 @@ export const ALL_TAB_IDS: readonly TabId[] = [
    'models',
    'routing',
    'keys',
 +  'requests',
 +  'logs',
 +  'plugins',
++  'report',
    'settings',
  ]
 -export const MAX_NAV_TABS = 6
@@ -327,7 +331,7 @@ index f0fc9fd..61fa2fd 100644
  export type SheetState =
    | { kind: 'servers' }
    | { kind: 'add-account'; defaultProvider?: string }
-@@ -136,7 +180,7 @@ function readStoredNavTabs(): TabId[] {
+@@ -136,7 +182,7 @@ function readStoredNavTabs(): TabId[] {
      for (const id of valid) if (!unique.includes(id)) unique.push(id)
      if (!unique.includes('dashboard')) unique.unshift('dashboard')
      if (!unique.includes('settings')) unique.push('settings')
@@ -336,7 +340,7 @@ index f0fc9fd..61fa2fd 100644
    } catch {
      return [...DEFAULT_NAV_TABS]
    }
-@@ -149,7 +193,7 @@ function saveNavTabs(tabs: TabId[]): TabId[] {
+@@ -149,7 +195,7 @@ function saveNavTabs(tabs: TabId[]): TabId[] {
    }
    if (!unique.includes('dashboard')) unique.unshift('dashboard')
    if (!unique.includes('settings')) unique.push('settings')
@@ -345,7 +349,7 @@ index f0fc9fd..61fa2fd 100644
    try {
      localStorage.setItem(NAV_TABS_KEY, JSON.stringify(normalized))
    } catch {
-@@ -218,6 +262,30 @@ export const store = {
+@@ -218,6 +264,30 @@ export const store = {
      patchState({ tab: target, sheet: null })
    },
  
@@ -377,7 +381,7 @@ index f0fc9fd..61fa2fd 100644
      const navTabs = saveNavTabs(next)
      patchState({ navTabs })
 diff --git a/desktop-tauri/mobile/src/ui/components.tsx b/desktop-tauri/mobile/src/ui/components.tsx
-index 32b73d3..49da437 100644
+index 32b73d3..fb58948 100644
 --- a/desktop-tauri/mobile/src/ui/components.tsx
 +++ b/desktop-tauri/mobile/src/ui/components.tsx
 @@ -30,8 +30,7 @@ export function CommonScaffold({
@@ -390,17 +394,18 @@ index 32b73d3..49da437 100644
                onClick={onBack}
                aria-label={t('返回')}
              >
-@@ -105,6 +104,9 @@ export const TAB_CATALOG: ReadonlyArray<TabMeta> = [
+@@ -105,6 +104,10 @@ export const TAB_CATALOG: ReadonlyArray<TabMeta> = [
    { id: 'models', label: '模型', subtitle: '模型启停、在线测试与别名映射', icon: 'cube' },
    { id: 'routing', label: '路由', subtitle: '调度顺序、策略与超时参数', icon: 'route' },
    { id: 'keys', label: 'Key', subtitle: '管理客户端接入密钥与权限范围', icon: 'key' },
 +  { id: 'requests', label: '请求', subtitle: '请求日志、状态筛选与原始报文', icon: 'history' },
 +  { id: 'logs', label: '日志', subtitle: '运行日志、级别筛选与诊断', icon: 'terminal' },
 +  { id: 'plugins', label: '插件', subtitle: '已安装插件、商店与提供商开关', icon: 'cube' },
++  { id: 'report', label: '报表', subtitle: '请求量、Token 与费用统计', icon: 'dashboard' },
    { id: 'settings', label: '设置', subtitle: '外观、导航与系统工具', icon: 'settings', required: true },
  ]
  
-@@ -124,7 +126,14 @@ export function NavigationDock() {
+@@ -124,7 +127,14 @@ export function NavigationDock() {
        <nav
          className='fc-dock'
          aria-label={t('主导航')}
@@ -416,7 +421,7 @@ index 32b73d3..49da437 100644
        >
          <div
            className='fc-dock-lens'
-@@ -489,8 +498,7 @@ export function BottomSheet({
+@@ -489,8 +499,7 @@ export function BottomSheet({
              {actions}
              <button
                type='button'
@@ -426,7 +431,7 @@ index 32b73d3..49da437 100644
                onClick={onClose}
                aria-label={t('关闭')}
              >
-@@ -524,25 +532,13 @@ export function EmptyBlock({
+@@ -524,25 +533,13 @@ export function EmptyBlock({
  }) {
    const detail = description ?? subtitle
    return (
@@ -458,7 +463,7 @@ index 32b73d3..49da437 100644
    )
  }
 diff --git a/desktop-tauri/mobile/src/ui/flclash.css b/desktop-tauri/mobile/src/ui/flclash.css
-index 3906404..db4d304 100644
+index 3906404..2193bd2 100644
 --- a/desktop-tauri/mobile/src/ui/flclash.css
 +++ b/desktop-tauri/mobile/src/ui/flclash.css
 @@ -34,7 +34,37 @@
@@ -509,7 +514,7 @@ index 3906404..db4d304 100644
    --fc-divider: rgba(241, 243, 247, 0.10);
  
    --fc-primary: #60a5fa;
-@@ -613,3 +646,201 @@ textarea {
+@@ -613,3 +646,208 @@ textarea {
    color: var(--fc-on-primary);
    font-weight: 700;
  }
@@ -711,6 +716,13 @@ index 3906404..db4d304 100644
 +
 +/* 插件详情底部操作区（两个按钮并排） */
 +.fc-detail-actions { display: flex; gap: var(--fc-space-3); padding-top: var(--fc-space-2); }
++
++/* 报表关键读数：横屏上三列并排，手机上自动换成一列 */
++.fc-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: var(--fc-space-4); }
++.fc-metric { display: flex; flex-direction: column; gap: var(--fc-space-2); }
++.fc-metric-label { font-size: var(--fc-fs-xs); color: var(--fc-text-tertiary); }
++.fc-metric-value { font-size: var(--fc-fs-xl); font-weight: 700; color: var(--fc-text); font-variant-numeric: tabular-nums; }
++.fc-mt-2 { margin-top: var(--fc-space-2); }
 diff --git a/desktop-tauri/mobile/src/views/AuthView.tsx b/desktop-tauri/mobile/src/views/AuthView.tsx
 index 7dacd64..8a26187 100644
 --- a/desktop-tauri/mobile/src/views/AuthView.tsx
@@ -1236,6 +1248,142 @@ index 0000000..e902d18
 +          </div>
 +        ) : null}
 +      </BottomSheet>
++    </CommonScaffold>
++  )
++}
+diff --git a/desktop-tauri/mobile/src/views/ReportView.tsx b/desktop-tauri/mobile/src/views/ReportView.tsx
+new file mode 100644
+index 0000000..ade33a6
+--- /dev/null
++++ b/desktop-tauri/mobile/src/views/ReportView.tsx
+@@ -0,0 +1,130 @@
++import { useCallback, useEffect, useState } from 'react'
++import { fetchStatsSummary, type StatsRange } from '../core/api'
++import { formatCompact } from '../core/format'
++import { t as tr } from '../core/i18n'
++import { store, useStore } from '../core/store'
++import {
++  CommonCard,
++  CommonScaffold,
++  EmptyBlock,
++  ListGroup,
++  ListItem,
++  SegmentedControl,
++  TonalChip,
++  TonalIconButton,
++} from '../ui/components'
++
++/**
++ * 报表：对齐桌面端「总览 / 报表」页的核心读数。
++ *
++ * 桌面端这一页还有来源统计、24h 缓存趋势、按维度下钻与合并规则弹窗，
++ * 那些属于分析型工具，手机上做成「关键读数 + 排行」两屏更合适 ——
++ * 用户点开先看到「今天多少请求、多少 token、多少钱」，再往下看排行。
++ */
++const RANGES: Array<{ id: StatsRange; label: string }> = [
++  { id: 'today', label: tr('今天') },
++  { id: 'yesterday', label: tr('昨天') },
++  { id: '7', label: tr('7 天') },
++  { id: '30', label: tr('30 天') },
++  { id: 'all', label: tr('全部') },
++]
++
++export function ReportView() {
++  const { server, revision, navTabs } = useStore()
++  const [range, setRange] = useState<StatsRange>('today')
++  const [data, setData] = useState<Awaited<ReturnType<typeof fetchStatsSummary>> | null>(null)
++  const [loading, setLoading] = useState(false)
++
++  const load = useCallback(async () => {
++    if (!server?.base) return
++    setLoading(true)
++    try {
++      setData(await fetchStatsSummary(range))
++    } catch (err) {
++      store.toast(err instanceof Error ? err.message : tr('加载报表失败'), 'danger')
++    } finally {
++      setLoading(false)
++    }
++  }, [server?.base, range])
++
++  useEffect(() => {
++    void load()
++    // eslint-disable-next-line react-hooks/exhaustive-deps
++  }, [revision, load])
++
++  const o = data?.overview || {}
++  const money = (value?: number) => {
++    if (value === undefined || value === null) return '—'
++    const symbol = data?.currency === 'cny' ? '¥' : '$'
++    return `${symbol}${value.toFixed(4)}`
++  }
++
++  return (
++    <CommonScaffold
++      title={tr('报表')}
++      badge={loading ? <TonalChip tone='primary'>{tr('加载中')}</TonalChip> : undefined}
++      onBack={navTabs.includes('report') ? undefined : () => store.returnFromSubPage()}
++      stickyHeader={<SegmentedControl value={range} options={RANGES} onChange={setRange} />}
++      actions={<TonalIconButton icon='refresh' title={tr('刷新')} onClick={() => void load()} />}
++    >
++      <CommonCard>
++        <div className='fc-metrics'>
++          <div className='fc-metric'>
++            <div className='fc-metric-label'>{tr('请求数')}</div>
++            <div className='fc-metric-value'>{formatCompact(o.requests || 0)}</div>
++          </div>
++          <div className='fc-metric'>
++            <div className='fc-metric-label'>{tr('Token')}</div>
++            <div className='fc-metric-value'>{formatCompact(o.tokens || 0)}</div>
++          </div>
++          <div className='fc-metric'>
++            <div className='fc-metric-label'>{tr('费用')}</div>
++            <div className='fc-metric-value'>{money(o.costUsd)}</div>
++          </div>
++        </div>
++        <div className='fc-text-note fc-mt-2'>
++          {tr('活跃天数')} {o.activeDays ?? 0} · {tr('连续')} {o.streak ?? 0} {tr('天')}
++          {o.topModel?.model ? ` · ${tr('常用')} ${o.topModel.model}` : ''}
++        </div>
++      </CommonCard>
++
++      <CommonCard>
++        <div className='fc-section-title'>{tr('按提供商')}</div>
++        {(data?.providers || []).length === 0 ? (
++          <EmptyBlock icon='cube' title={tr('暂无数据')} description={tr('这个时间范围没有调用记录')} />
++        ) : (
++          <ListGroup>
++            {data!.providers!.map(item => (
++              <ListItem
++                key={item.id || item.label}
++                icon='cube'
++                title={item.label || item.id || '—'}
++                subtitle={`${formatCompact(item.tokens || 0)} tok · ${item.requests || 0} ${tr('次请求')}`}
++                trailing={<TonalChip tone='neutral'>{money(item.costUsd)}</TonalChip>}
++              />
++            ))}
++          </ListGroup>
++        )}
++      </CommonCard>
++
++      <CommonCard>
++        <div className='fc-section-title'>{tr('按模型')}</div>
++        {(data?.models || []).length === 0 ? (
++          <div className='fc-text-note'>{tr('暂无数据')}</div>
++        ) : (
++          <ListGroup>
++            {data!.models!.slice(0, 12).map(item => (
++              <ListItem
++                key={item.id || item.model || item.label}
++                icon='spark'
++                title={item.label || item.model || item.id || '—'}
++                subtitle={`${formatCompact(item.tokens || 0)} tok · ${item.requests || 0} ${tr('次请求')}`}
++                trailing={<TonalChip tone='neutral'>{money(item.costUsd)}</TonalChip>}
++              />
++            ))}
++          </ListGroup>
++        )}
++      </CommonCard>
 +    </CommonScaffold>
 +  )
 +}
