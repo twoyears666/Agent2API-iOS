@@ -263,7 +263,7 @@ index c8496c0..c910e5e 100644
          #[cfg(windows)] {
              roots.extend(registry(name));
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
-index a5a190c..aafb67a 100644
+index a5a190c..76ea87f 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
 @@ -151,7 +151,22 @@ impl Runtime {
@@ -290,7 +290,7 @@ index a5a190c..aafb67a 100644
          Ok(Arc::new(Self { shared, module, module_digest, pre }))
      }
  
-@@ -604,7 +619,20 @@ impl Runtime {
+@@ -604,24 +619,47 @@ impl Runtime {
          store.set_fuel(fuel)?;
          store.data().diagnostics.phase("instantiating");
          store.data().capture(store.get_fuel().ok(), None);
@@ -309,9 +309,37 @@ index a5a190c..aafb67a 100644
 +                return Err(error);
 +            }
 +        };
++        let tag = format!("Wasm 诊断 [{}]", self.module_digest);
++        crate::server::logging::log("[Plugin]", &format!("{tag} 取导出 a2a_abi_version"));
          let abi = instance.get_typed_func::<(), i32>(&mut *store, "a2a_abi_version")?;
-         if abi.call_async(&mut *store, ()).await? != super::manifest::ABI as i32 {
+-        if abi.call_async(&mut *store, ()).await? != super::manifest::ABI as i32 {
++        crate::server::logging::log("[Plugin]", &format!("{tag} 调用 a2a_abi_version（首次执行 wasm 机器码）"));
++        let abi_version = abi.call_async(&mut *store, ()).await?;
++        crate::server::logging::log("[Plugin]", &format!("{tag} a2a_abi_version={abi_version}"));
++        if abi_version != super::manifest::ABI as i32 {
              return Err(wasmtime::Error::msg("Wasm 导出接口版本不一致"));
+         }
+         let allocate = instance.get_typed_func::<i32, i32>(&mut *store, "a2a_alloc")?;
+         let call = instance.get_typed_func::<(i32, i32), i64>(&mut *store, "a2a_call")?;
+         let memory = instance.get_memory(&mut *store, "memory").ok_or_else(|| wasmtime::Error::msg("Wasm 内存导出缺失"))?;
++        crate::server::logging::log("[Plugin]", &format!("{tag} 导出函数齐备，开始 alloc({} 字节)", bytes.len()));
+         store.data().diagnostics.phase("allocating");
+         store.data().capture(store.get_fuel().ok(), None);
+         let pointer = allocate.call_async(&mut *store, bytes.len() as i32).await?;
++        crate::server::logging::log("[Plugin]", &format!("{tag} alloc 返回 {pointer}"));
+         if pointer < 0 { return Err(wasmtime::Error::msg("Wasm 分配地址无效")); }
+         memory.write(&mut *store, pointer as usize, &bytes)?;
++        crate::server::logging::log("[Plugin]", &format!("{tag} 输入已写入 wasm 内存"));
+         drop(bytes);
+         store.data().diagnostics.phase("executing");
+         store.data().capture(store.get_fuel().ok(), None);
+         let input_length = store.data().input_bytes as i32;
++        crate::server::logging::log("[Plugin]", &format!("{tag} 调用 a2a_call（payload={input_length} 字节）"));
+         let packed = call.call_async(&mut *store, (pointer, input_length)).await? as u64;
++        crate::server::logging::log("[Plugin]", &format!("{tag} a2a_call 返回 {packed}"));
+         store.data().diagnostics.phase("decoding");
+         let pointer = (packed & 0xffff_ffff) as usize;
+         let length = (packed >> 32) as usize;
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
 index 4e4ea90..fe605dd 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
