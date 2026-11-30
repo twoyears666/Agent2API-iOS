@@ -486,6 +486,79 @@ index 6391863..cebc06a 100644
  export type GatewayConfig = {
    apiKey?: string | null
    apiKeySet?: boolean
+diff --git a/desktop-tauri/mobile/src/core/client.ts b/desktop-tauri/mobile/src/core/client.ts
+index 15d3e5d..023308e 100644
+--- a/desktop-tauri/mobile/src/core/client.ts
++++ b/desktop-tauri/mobile/src/core/client.ts
+@@ -218,10 +218,28 @@ async function requestApi<T>(
+     if (init.signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+       throw error
+     }
+-    throw new ApiError(
+-      `无法连接网关：${error instanceof Error ? error.message : String(error)}`,
+-      0,
+-    )
++    // ── 网关可能被系统杀了：让原生侧自愈一次再重试 ────────────
++    // iOS 会在内存压力下回收后台进程，axum 监听随之消失，而 WebView 还活着。
++    // 这时所有请求都报「无法连接网关」，用户只能杀 App 重开 —— 体验很差。
++    // 这里主动调原生插件的 restartGateway（内部 ensureRunning：没跑就重启），
++    // 成功后重试一次；失败仍抛原错误。
++    if (await tryReviveGateway()) {
++      try {
++        response = await fetch(url(path), requestInit)
++      } catch (retryError) {
++        requireCurrentServer(identity)
++        throw new ApiError(
++          `无法连接网关：${retryError instanceof Error ? retryError.message : String(retryError)}`,
++          0,
++        )
++      }
++      // 重试成功：不抛错，自然落出 catch，后面继续解析 response
++    } else {
++      throw new ApiError(
++        `无法连接网关：${error instanceof Error ? error.message : String(error)}`,
++        0,
++      )
++    }
+   }
+ 
+   const text = await response.text()
+@@ -317,3 +335,35 @@ export async function panelStatus(): Promise<PanelStatus> {
+   const payload = (await response.json().catch(() => null)) as { data?: PanelStatus } | null
+   return payload?.data || {}
+ }
++
++/**
++ * 尝试让原生侧把网关拉起来（被杀过就重启）。
++ *
++ * 只在「非浏览器形态」下有意义：PWA 没有原生插件。
++ * 加一层节流，避免断网时每个请求都去戳一次原生。
++ */
++let reviving = false
++let lastReviveAt = 0
++async function tryReviveGateway(): Promise<boolean> {
++  const cap = (window as Window & {
++    Capacitor?: {
++      isNativePlatform?: () => boolean
++      Plugins?: { GatewaySettings?: { restartGateway?: () => Promise<{ ok?: boolean }> } }
++    }
++  }).Capacitor
++  if (!cap?.isNativePlatform?.() || !cap.Plugins?.GatewaySettings?.restartGateway) return false
++  const now = Date.now()
++  // 10 秒内只试一次，避免一串失败请求同时触发重启
++  if (reviving || now - lastReviveAt < 10_000) return false
++  reviving = true
++  lastReviveAt = now
++  try {
++    const result = await cap.Plugins.GatewaySettings.restartGateway()
++    return Boolean(result?.ok)
++  } catch {
++    return false
++  } finally {
++    reviving = false
++  }
++}
++
 diff --git a/desktop-tauri/mobile/src/core/servers.ts b/desktop-tauri/mobile/src/core/servers.ts
 index 405c1fb..6b98435 100644
 --- a/desktop-tauri/mobile/src/core/servers.ts

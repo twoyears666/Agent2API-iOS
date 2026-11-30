@@ -47,6 +47,14 @@ final class GatewayViewController: AppBridgeViewController {
     }
 
     override func viewDidLoad() {
+        // 回到前台时自愈：网关可能被系统在后台回收，界面却还活着
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(handleBecomeActive),
+            name: UIApplication.didBecomeActiveNotification,
+            object: nil,
+        )
+
         // ① 先把网关拉起来（阻塞约 1 秒，首次启动会开库、读配置、登记插件包）
         // 3.6 的插件是 wasm，不再随包内置 native 插件目录；
         // 这里只需要把网关拉起来（后端由 JIT 探测决定）。
@@ -56,6 +64,30 @@ final class GatewayViewController: AppBridgeViewController {
         super.viewDidLoad()
 
         injectGatewayAddress()
+    }
+
+    /// App 回到前台：网关不在跑就重启，并把新地址重新注入页面。
+    ///
+    /// 注入要在主线程做（WKWebView 的要求），而 `ensureRunning` 会阻塞
+    /// 约 1 秒 —— 放在后台线程等它，完成后回主线程注入，避免卡住前台动画。
+    @objc private func handleBecomeActive() {
+        guard agent2api_ios_running() != 1 else { return }
+        let before = GatewayBridge.shared.baseURL
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let ok = GatewayBridge.shared.ensureRunning()
+            let after = GatewayBridge.shared.baseURL
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if ok, after != before {
+                    // 端口变了（旧端口被别的进程占了）：重新注入，否则页面还在打旧地址
+                    self.injectGatewayAddress()
+                } else if ok {
+                    NSLog("[Gateway] 已自动重启（端口未变）")
+                } else {
+                    NSLog("[Gateway] 自动重启失败：\(GatewayBridge.shared.lastError ?? "未知")")
+                }
+            }
+        }
     }
 
     private func injectGatewayAddress() {

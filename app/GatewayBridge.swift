@@ -159,6 +159,23 @@ public final class GatewayBridge: NSObject {
         return Self.onLargeStack { self.startNow() }
     }
 
+    /// 确保网关在跑：**被杀过就重启**，不需要杀掉 App。
+    ///
+    /// ── 为什么需要这个 ────────────────────────────────────────
+    /// iOS 会在内存压力下杀掉后台进程里的线程，Rust 侧的 axum 监听随之消失；
+    /// 而 WebView 还活着，界面看起来正常，所有请求却开始失败。
+    /// 用户切回前台（或重新打开 App）时应当自愈，而不是要求杀 App 重开。
+    ///
+    /// 端口沿用上次的：进程死了端口就空出来了，绑定同一个端口后
+    /// WebView 里注入的 `__A2A_LOCAL_GATEWAY__` 依然有效。
+    @discardableResult
+    func ensureRunning() -> Bool {
+        if agent2api_ios_running() == 1 { return true }
+        Self.fileLog("检测到网关未运行，自动重启")
+        port = 0
+        return start()
+    }
+
     /// 在一条 8 MB 栈的独立线程上跑，等它结束。
     ///
     /// 调用方（`viewDidLoad`）确实要等 —— 界面第一帧就要 fetch，网关没起来

@@ -21,6 +21,7 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getPort", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "setJitMode", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getJitMode", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "restartGateway", returnType: CAPPluginReturnPromise),
     ]
 
     /// 端口配置文件：`Library/Application Support/Agent2API/gateway.port`
@@ -69,6 +70,21 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func getJitMode(_ call: CAPPluginCall) {
         call.resolve(["enabled": !UserDefaults.standard.bool(forKey: "agent2api.wasm.nojit")])
+    }
+
+    /// 主动重启网关（前端检测到连续请求失败时调用）。
+    /// 与前台自愈走同一条路径：`ensureRunning` 发现没跑就重新拉起。
+    @objc func restartGateway(_ call: CAPPluginCall) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let ok = GatewayBridge.shared.ensureRunning()
+            DispatchQueue.main.async {
+                call.resolve([
+                    "ok": ok,
+                    "base": GatewayBridge.shared.baseURL ?? NSNull(),
+                    "error": GatewayBridge.shared.lastError ?? NSNull(),
+                ])
+            }
+        }
     }
 
     @objc func getPort(_ call: CAPPluginCall) {
