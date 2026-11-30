@@ -283,7 +283,7 @@ index c8496c0..c910e5e 100644
          #[cfg(windows)] {
              roots.extend(registry(name));
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
-index a5a190c..76ea87f 100644
+index a5a190c..4497b3a 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
 @@ -151,7 +151,22 @@ impl Runtime {
@@ -360,6 +360,23 @@ index a5a190c..76ea87f 100644
          store.data().diagnostics.phase("decoding");
          let pointer = (packed & 0xffff_ffff) as usize;
          let length = (packed >> 32) as usize;
+@@ -629,6 +667,15 @@ impl Runtime {
+         if length > store.data().context.message_limit() { return Err(wasmtime::Error::msg("Wasm 输出消息过大")); }
+         let data = memory.data(&*store).get(pointer..pointer.checked_add(length).ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?)
+             .ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?;
+-        serde_json::from_slice(data).map_err(Into::into)
++        crate::server::logging::log("[Plugin]", &format!("{tag} 解码输出 {length} 字节"));
++        let parsed: Value = serde_json::from_slice(data).map_err(wasmtime::Error::from)?;
++        // 只记结构不记内容：插件返回值可能含账号敏感信息
++        let shape = match &parsed {
++            Value::Object(map) => format!("对象，键={:?}", map.keys().take(8).collect::<Vec<_>>()),
++            Value::Array(items) => format!("数组，{} 项", items.len()),
++            other => format!("{}", other),
++        };
++        crate::server::logging::log("[Plugin]", &format!("{tag} 输出解析完成：{shape}"));
++        Ok(parsed)
+     }
+ }
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs b/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
 index 4e4ea90..fe605dd 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/runtime_capacity/monitor.rs
