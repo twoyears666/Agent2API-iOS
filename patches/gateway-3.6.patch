@@ -1,5 +1,5 @@
 diff --git a/desktop-tauri/src-tauri/server/Cargo.toml b/desktop-tauri/src-tauri/server/Cargo.toml
-index 2450677..7ff97c9 100644
+index 34aff0c..80e6a9e 100644
 --- a/desktop-tauri/src-tauri/server/Cargo.toml
 +++ b/desktop-tauri/src-tauri/server/Cargo.toml
 @@ -71,8 +71,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
@@ -31,7 +31,7 @@ index 2450677..7ff97c9 100644
  rquickjs = { version = "0.14", features = ["futures"] }
  qrcode = { version = "0.14", default-features = false, features = ["svg"] }
  futures = "0.3"
-@@ -231,6 +242,16 @@ tikv-jemallocator = "0.7"
+@@ -235,6 +246,16 @@ tikv-jemallocator = "0.7"
  [target.'cfg(unix)'.dependencies]
  libc = "0.2"
  
@@ -49,10 +49,10 @@ index 2450677..7ff97c9 100644
  # 路由级测试用 `ServiceExt::oneshot` 直接打 Router（不占端口、不跑 serve），
  # 见 `server/http.rs` 的 CORS 用例。util 是 oneshot 所在的那个 feature。
 diff --git a/desktop-tauri/src-tauri/server/src/server/api/plugins.rs b/desktop-tauri/src-tauri/server/src/server/api/plugins.rs
-index 4dab8aa..6332bec 100644
+index 4a463da..e8325f9 100644
 --- a/desktop-tauri/src-tauri/server/src/server/api/plugins.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/api/plugins.rs
-@@ -376,7 +376,14 @@ async fn start_operation(body: Bytes, action: &str) -> Response {
+@@ -386,7 +386,14 @@ async fn start_operation(body: Bytes, action: &str) -> Response {
          .unwrap_or_else(|| "agent2api-providers".to_string());
      let id = payload["id"].as_str().unwrap_or(&default_id);
      let current = plugin_host::host_target();

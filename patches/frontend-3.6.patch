@@ -103,10 +103,10 @@ index 0000000..1a7de77
 +  return apiCall(`/api/agents${refresh ? '?refresh=1' : ''}`, { signal })
 +}
 diff --git a/desktop-tauri/mobile/src/core/api-extras.ts b/desktop-tauri/mobile/src/core/api-extras.ts
-index 4bcface..7ad271c 100644
+index ee13722..d53e2e0 100644
 --- a/desktop-tauri/mobile/src/core/api-extras.ts
 +++ b/desktop-tauri/mobile/src/core/api-extras.ts
-@@ -254,6 +254,15 @@ export function fetchRequests(
+@@ -256,6 +256,15 @@ export function fetchRequests(
      status?: 'ok' | 'error' | 'running'
      model?: string
      provider?: string
@@ -122,7 +122,7 @@ index 4bcface..7ad271c 100644
    },
    signal?: AbortSignal,
  ): Promise<RequestPage> {
-@@ -264,9 +273,42 @@ export function fetchRequests(
+@@ -266,9 +275,42 @@ export function fetchRequests(
    if (params.status) query.set('status', params.status)
    if (params.model) query.set('model', params.model)
    if (params.provider) query.set('provider', params.provider)
@@ -165,7 +165,7 @@ index 4bcface..7ad271c 100644
  export function fetchRequestDetail(
    params: { rowId?: number; id?: string; ts?: number },
    signal?: AbortSignal,
-@@ -299,16 +341,34 @@ export type LogPage = {
+@@ -301,16 +343,34 @@ export type LogPage = {
  }
  
  export function fetchLogs(
@@ -409,10 +409,10 @@ index 0000000..f7cee74
 +  return apiCall(`/api/tools/image-generation/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' })
 +}
 diff --git a/desktop-tauri/mobile/src/core/api.ts b/desktop-tauri/mobile/src/core/api.ts
-index 6391863..cebc06a 100644
+index ed08b17..a0bb1c8 100644
 --- a/desktop-tauri/mobile/src/core/api.ts
 +++ b/desktop-tauri/mobile/src/core/api.ts
-@@ -400,6 +400,22 @@ export function createAccountDirect(input: {
+@@ -401,6 +401,22 @@ export function createAccountDirect(input: {
    return apiCall('/api/accounts', { method: 'POST', body: input })
  }
  
@@ -435,7 +435,7 @@ index 6391863..cebc06a 100644
  /* ─── 签到中心 ───────────────────────────────────────────── */
  
  export type CheckinAccountItem = {
-@@ -719,12 +735,56 @@ export type ProxyPoolItem = {
+@@ -759,12 +775,56 @@ export type ProxyPoolItem = {
    protocol: string
    host: string
    port: number | null
@@ -1221,7 +1221,7 @@ index 0000000..48abcce
 +  )
 +}
 diff --git a/desktop-tauri/mobile/src/views/AccountsView.tsx b/desktop-tauri/mobile/src/views/AccountsView.tsx
-index d91afa3..655a551 100644
+index 15585ea..327f20d 100644
 --- a/desktop-tauri/mobile/src/views/AccountsView.tsx
 +++ b/desktop-tauri/mobile/src/views/AccountsView.tsx
 @@ -33,6 +33,7 @@ import {
@@ -1232,7 +1232,7 @@ index d91afa3..655a551 100644
  
  const QUICK_FILTERS: ReadonlyArray<{ id: AccountStatusFilter; label: string }> = [
    { id: 'all', label: '全部' },
-@@ -299,6 +300,11 @@ export function AccountsView() {
+@@ -304,6 +305,11 @@ export function AccountsView() {
              onClick={handleRefreshExpiring}
              title={t('刷新临期令牌')}
            />
@@ -1244,7 +1244,7 @@ index d91afa3..655a551 100644
            <TonalIconButton
              icon='plus'
              label={t('添加')}
-@@ -459,6 +465,11 @@ export function AccountsView() {
+@@ -466,6 +472,11 @@ export function AccountsView() {
          ))
        )}
  
@@ -2729,7 +2729,7 @@ index 0000000..23b777e
 +  )
 +}
 diff --git a/desktop-tauri/mobile/src/views/SettingsView.tsx b/desktop-tauri/mobile/src/views/SettingsView.tsx
-index 29b7023..a54377b 100644
+index 72709ce..72f825b 100644
 --- a/desktop-tauri/mobile/src/views/SettingsView.tsx
 +++ b/desktop-tauri/mobile/src/views/SettingsView.tsx
 @@ -68,6 +68,9 @@ export function SettingsView() {
@@ -2769,7 +2769,7 @@ index 29b7023..a54377b 100644
    useEffect(() => {
      if (!mobileUpdate) {
        setUpdateInfo(null)
-@@ -229,6 +252,42 @@ export function SettingsView() {
+@@ -233,6 +256,42 @@ export function SettingsView() {
    ]
    const currentLocaleLabel = localeList.find(o => o.value === currentLocale)?.label || t('跟随系统')
    const chineseActive = isChineseUnits()
@@ -2812,7 +2812,7 @@ index 29b7023..a54377b 100644
    const navSummary = navTabs.map(id => t(getTabMeta(id).label)).join(' · ')
  
    return (
-@@ -299,6 +358,43 @@ export function SettingsView() {
+@@ -303,6 +362,43 @@ export function SettingsView() {
          />
        </ListGroup>
  

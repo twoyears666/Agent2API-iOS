@@ -13,7 +13,7 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  GATEWAY_SHA: 07a48a5f2bc8014683779ea9c339ca617af57098
+  GATEWAY_SHA: 52451d369aee3215411a30abfad22304395cf0e1
 
 jobs:
   package:
@@ -24,7 +24,7 @@ jobs:
         with:
           path: repo
 
-      - name: 取 3.6.0-beta.1 并打补丁
+      - name: 取 3.6.1 并打补丁
         working-directory: ${{ github.workspace }}
         run: |
           git init -q gateway-3.6
