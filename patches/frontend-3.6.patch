@@ -39,9 +39,6 @@ index b217416..da59a9e 100644
        {tab === 'chat' ? <ChatView /> : null}
        {tab === 'settings' ? <SettingsView /> : null}
        <NavigationDock />
-diff --git a/desktop-tauri/mobile/src/core/api-agents.ts b/desktop-tauri/mobile/src/core/api-agents.ts
-deleted file mode 100644
-index e69de29..0000000
 diff --git a/desktop-tauri/mobile/src/core/api-extras.ts b/desktop-tauri/mobile/src/core/api-extras.ts
 index ee13722..d53e2e0 100644
 --- a/desktop-tauri/mobile/src/core/api-extras.ts
@@ -1193,9 +1190,6 @@ index 15585ea..327f20d 100644
        <AccountsFilterSheet
          open={filterOpen}
          filters={filters}
-diff --git a/desktop-tauri/mobile/src/views/AgentsView.tsx b/desktop-tauri/mobile/src/views/AgentsView.tsx
-deleted file mode 100644
-index e69de29..0000000
 diff --git a/desktop-tauri/mobile/src/views/AuthView.tsx b/desktop-tauri/mobile/src/views/AuthView.tsx
 index 7dacd64..8a26187 100644
 --- a/desktop-tauri/mobile/src/views/AuthView.tsx
