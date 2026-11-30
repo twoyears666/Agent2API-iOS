@@ -67,6 +67,89 @@ public final class GatewayBridge: NSObject {
     ///
     /// 目录刻意与配置目录（Application Support）分开：Documents 会被 iCloud
     /// 备份、也会出现在「文件」App 里，把数据库放进去既没必要也不安全。
+    /// 启动自检：把内核真正授予的权限与 JIT 可用性打到日志里。
+    ///
+    /// ── 为什么需要 ─────────────────────────────────────────────
+    /// 签名里写了哪些 entitlement，运行时读不到；而「内核实际放行了什么」
+    /// 才是决定 wasm 后端能不能用的东西。装上插件崩过一次，日志显示
+    /// wasm 编译、实例化、两次调用全部成功，之后进程消失 —— 需要证据
+    /// 排除「执行 JIT 代码」这一环。
+    ///
+    /// 这里做四件事：
+    ///   1. 用 csops 读本进程的代码签名标志位（是否被当作 platform binary、
+    ///      是否允许调试、是否强制库校验……）
+    ///   2. 问系统是否支持 JIT 写保护（pthread_jit_write_protect_supported_np）
+    ///   3. 试 mmap RWX + 写入 + mprotect RX（之前的探测）
+    ///   4. **真的调用**那段 JIT 代码 —— 这是决定性的一步。若这里崩，
+    ///      日志最后一行会是「准备执行 JIT 代码」，直接证明执行环节不可用。
+    static func logPrivilegeDiagnostics() {
+        // ① 代码签名标志
+        typealias CsopsFn = @convention(c) (Int32, UInt32, UnsafeMutableRawPointer?, Int) -> Int32
+        if let handle = dlopen(nil, RTLD_NOW),
+           let symbol = dlsym(handle, "csops") {
+            let csops = unsafeBitCast(symbol, to: CsopsFn.self)
+            var flags: UInt32 = 0
+            // CS_OPS_STATUS = 0
+            let rc = withUnsafeMutablePointer(to: &flags) { pointer in
+                csops(getpid(), 0, UnsafeMutableRawPointer(pointer), MemoryLayout<UInt32>.size)
+            }
+            if rc == 0 {
+                let known: [(UInt32, String)] = [
+                    (0x0000_0001, "CS_VALID"),
+                    (0x0000_0004, "CS_GET_TASK_ALLOW"),
+                    (0x0000_0100, "CS_HARD"),
+                    (0x0000_0200, "CS_KILL"),
+                    (0x0000_0800, "CS_RESTRICT"),
+                    (0x0001_0000, "CS_RUNTIME"),
+                    (0x0008_0000, "CS_INSTALLER"),
+                    (0x0020_0000, "CS_DYLD_PLATFORM"),
+                    (0x0400_0000, "CS_PLATFORM_BINARY"),
+                    (0x1000_0000, "CS_DEBUGGED"),
+                ]
+                let set = known.filter { flags & $0.0 != 0 }.map { $0.1 }.joined(separator: " ")
+                fileLog("代码签名标志 0x\(String(flags, radix: 16)) [\(set)]")
+            } else {
+                fileLog("csops 读取失败 rc=\(rc) errno=\(errno)")
+            }
+        }
+
+        // ② JIT 写保护支持（Apple Silicon 上 JIT 的配套机制）
+        typealias SupportedFn = @convention(c) () -> Int32
+        if let handle = dlopen(nil, RTLD_NOW),
+           let symbol = dlsym(handle, "pthread_jit_write_protect_supported_np") {
+            let supported = unsafeBitCast(symbol, to: SupportedFn.self)()
+            fileLog("JIT 写保护支持 \(supported == 1 ? "是" : "否")")
+        } else {
+            fileLog("JIT 写保护 API 不可用")
+        }
+
+        // ③④ 映射 + 执行
+        let size = Int(getpagesize())
+        let raw = mmap(nil, size, PROT_READ | PROT_WRITE | PROT_EXEC,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)
+        guard raw != MAP_FAILED else {
+            fileLog("JIT 自检：mmap RWX 被拒 errno=\(errno)")
+            return
+        }
+        defer { munmap(raw, size) }
+
+        // arm64: mov w0, #42 ; ret  →  0x52800540, 0xD65F03C0
+        let code = raw!.assumingMemoryBound(to: UInt32.self)
+        code[0] = 0x5280_0540
+        code[1] = 0xD65F_03C0
+
+        if mprotect(raw, size, PROT_READ | PROT_EXEC) != 0 {
+            fileLog("JIT 自检：mprotect RX 被拒 errno=\(errno)")
+            return
+        }
+
+        fileLog("JIT 自检：准备执行 JIT 代码（若日志在此中断，说明执行环节崩溃）")
+        typealias CodeFn = @convention(c) () -> Int32
+        let fn = unsafeBitCast(raw!, to: CodeFn.self)
+        let value = fn()
+        fileLog("JIT 自检：执行成功，返回值 \(value)（期望 42）")
+    }
+
     /// 探测本进程有没有 JIT 能力，返回该用的 wasm 后端。
     ///
     /// ── 为什么用 mmap 探测而不是看 entitlements ────────────────
@@ -227,7 +310,8 @@ public final class GatewayBridge: NSObject {
         setenv("AGENT2API_OS_VERSION", UIDeviceInfo.systemVersion, 1)
 
         let logPath = Self.logURL().path
-        // 探测 JIT 能力：决定 wasm 用解释器还是原生编译
+        // 先把权限与 JIT 自检写进日志，再决定后端
+        Self.logPrivilegeDiagnostics()
         let strategy = Self.wasmStrategy()
         Self.fileLog("配置目录 \(home.path)")
         Self.fileLog("日志文件 \(logPath)")
