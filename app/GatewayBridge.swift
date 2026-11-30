@@ -67,6 +67,78 @@ public final class GatewayBridge: NSObject {
     ///
     /// 目录刻意与配置目录（Application Support）分开：Documents 会被 iCloud
     /// 备份、也会出现在「文件」App 里，把数据库放进去既没必要也不安全。
+    /// 崩溃信号处理器：进程死之前把信号与出错地址写进日志。
+    ///
+    /// ── 为什么需要 ─────────────────────────────────────────────
+    /// iOS 上 Rust 的 panic hook 只捕获 panic；SIGSEGV / SIGBUS / SIGILL
+    /// 这类硬崩溃走的是信号路径，stderr 没有去处，日志里就什么都不剩
+    /// （之前几次都是这样：日志停在某个 [Plugin] 行，之后整个进程消失）。
+    ///
+    /// 处理器里**只能用 async-signal-safe 的调用**：不 malloc、不拼字符串、
+    /// 不用 NSLog。所以这里预先分配一块静态缓冲，手工写十六进制，
+    /// 最后用 `write(2)` 落到日志文件。
+    ///
+    /// 写完把信号恢复默认再重新抛出，系统的 .ips 报告照常生成。
+    private static var crashFd: Int32 = -1
+    private static var crashBuffer = [UInt8](repeating: 0, count: 160)
+
+    static func installCrashHandler() {
+        crashFd = open(logURL().path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        guard crashFd >= 0 else { return }
+
+        for sig in [SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE, SIGTRAP] {
+            var action = sigaction()
+            action.__sigaction_u.__sa_sigaction = { signo, info, _ in
+                let address = info.map { UInt(bitPattern: $0.pointee.si_addr) } ?? 0
+                GatewayBridge.noteCrash(signal: signo, address: address)
+                signal(signo, SIG_DFL)
+                raise(signo)
+            }
+            action.sa_flags = SA_SIGINFO
+            sigaction(sig, &action, nil)
+        }
+    }
+
+    // 预分配的字节表：信号处理器里**不能**调用 malloc / 拼字符串，
+    // 所以这些字面量在类初始化时就转成 [UInt8]，处理时只做内存拷贝。
+    private static let crashPrefix: [UInt8] = Array("\n[crash] signal=".utf8)
+    private static let crashMiddle: [UInt8] = Array(" addr=0x".utf8)
+    private static let hexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
+    /// 只做「格式化到静态缓冲 + write」这两件事。
+    private static func noteCrash(signal signo: Int32, address: UInt) {
+        var index = 0
+        for byte in crashPrefix where index < crashBuffer.count {
+            crashBuffer[index] = byte
+            index += 1
+        }
+        if signo >= 10, index < crashBuffer.count {
+            crashBuffer[index] = UInt8(48 + signo / 10)
+            index += 1
+        }
+        if index < crashBuffer.count {
+            crashBuffer[index] = UInt8(48 + signo % 10)
+            index += 1
+        }
+        for byte in crashMiddle where index < crashBuffer.count {
+            crashBuffer[index] = byte
+            index += 1
+        }
+        var shift = 60
+        while shift >= 0, index < crashBuffer.count {
+            crashBuffer[index] = hexDigits[Int((address >> UInt(shift)) & 0xF)]
+            index += 1
+            shift -= 4
+        }
+        if index < crashBuffer.count {
+            crashBuffer[index] = 10
+            index += 1
+        }
+        _ = crashBuffer.withUnsafeBytes { raw in
+            write(crashFd, raw.baseAddress, index)
+        }
+    }
+
     /// 启动自检：把内核真正授予的权限与 JIT 可用性打到日志里。
     ///
     /// ── 为什么需要 ─────────────────────────────────────────────
@@ -311,6 +383,7 @@ public final class GatewayBridge: NSObject {
 
         let logPath = Self.logURL().path
         // 先把权限与 JIT 自检写进日志，再决定后端
+        Self.installCrashHandler()
         Self.logPrivilegeDiagnostics()
         let strategy = Self.wasmStrategy()
         Self.fileLog("配置目录 \(home.path)")

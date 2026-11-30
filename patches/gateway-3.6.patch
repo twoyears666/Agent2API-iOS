@@ -68,8 +68,56 @@ index 4dab8aa..6332bec 100644
      match plugin_host::operations::start(id, action, target).await {
          Ok(operation) => ok_json(json!({ "operation": operation })),
          Err(error) => management_error(400, error),
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs
+index ed988e9..f1791ea 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs
+@@ -37,12 +37,14 @@ pub(super) async fn install(
+         };
+         let change = packages::provenance::begin_scope_change(&scope.packs, &id);
+         set_stage(&id, "installing");
++        crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 阶段：停止旧插件"));
+         if let Err(error) = scope.stop().await {
+             let recovery = scope.start(&store).await;
+             drop(switch);
+             return Err(with_recovery(error, recovery));
+         }
+         switch.clear_adapters();
++        crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 阶段：写入文件"));
+         let installed = tokio::task::spawn_blocking(move || prepared.install_pending_changed(change)).await
+             .map_err(|error| format!("插件安装任务中断：{error}"))
+             .and_then(|result| result);
+@@ -57,7 +59,10 @@ pub(super) async fn install(
+         };
+         set_stage(&id, "loading");
+         let source = transaction.take_start_source();
++        crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 阶段：启动新插件"));
+         let started = scope.start_install(&store, source).await;
++        crate::server::logging::log("[Plugin]", &format!(
++            "安装诊断 [{id}] 阶段：启动结束，结果={}", if started.is_ok() { "成功" } else { "失败" }));
+         if let Err(error) = &started {
+             set_stage(&id, "restoring");
+             if let Err(stop) = scope.stop().await {
+@@ -76,12 +81,17 @@ pub(super) async fn install(
+             // 不同事务或重复回执只取消可信绑定，不把普通已加载插件冒充安装失败。
+             let _ = transaction.accept_start(receipt);
+         }
++        crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 阶段：提交事务"));
+         tokio::task::spawn_blocking(move || transaction.commit()).await
+             .map_err(|error| format!("插件已加载，但提交安装事务失败：{error}"))?;
+         drop(switch);
++        crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 阶段：刷新目录"));
+         scope.refresh_catalogs();
++        crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 阶段：唤醒商店刷新"));
+         plugin_host::catalog::wake();
++        crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 阶段：生成快照"));
+         let mut result = plugin_host::management_snapshot();
++        crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 阶段：完成"));
+         result["pack"] = plugin_host::list_packs().into_iter().find(|pack| pack.id == id)
+             .map(serde_json::to_value).transpose().map_err(|error| error.to_string())?
+             .unwrap_or(Value::Null);
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-index 1485e99..2028f79 100644
+index 1485e99..a4c7c62 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 @@ -10,7 +10,35 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
@@ -109,7 +157,7 @@ index 1485e99..2028f79 100644
  const MAX_WASM_MEMORY_BYTES: usize = super::manifest::MAX_MEMORY_MIB * 1024 * 1024;
  
  pub(super) fn allocation() -> &'static str {
-@@ -21,11 +49,48 @@ pub(super) fn allocation() -> &'static str {
+@@ -21,12 +49,61 @@ pub(super) fn allocation() -> &'static str {
      }
  }
  
@@ -142,6 +190,7 @@ index 1485e99..2028f79 100644
      ENGINE.get_or_init(|| {
          let mut config = Config::new();
 -        config.async_support(true).consume_fuel(true).max_wasm_stack(MAX_WASM_STACK_BYTES).async_stack_zeroing(true)
+-            .memory_reservation(MAX_WASM_MEMORY_BYTES as u64).memory_guard_size(64 * 1024);
 +        if let Some(target) = pulley_target() {
 +            // 失败不致命：退回默认原生后端。日志里留一行，便于判断
 +            // 「到底是没配成还是配成了」。
@@ -155,11 +204,45 @@ index 1485e99..2028f79 100644
 +        if let Some(bytes) = async_stack_bytes() {
 +            config.async_stack_size(bytes);
 +        }
++        // ── iOS 上把「线性内存预留」降到 0 ──────────────────────
++        // 桌面端预留 256 MiB 虚拟地址空间是有好处的：wasm 内存按需提交，
++        // 预留只是占地址空间，能避免运行期 mremap。但 iOS 的单进程虚拟
++        // 地址空间额度比 macOS 紧得多，而且用户设备上常驻着内存大户
++        // （实测有设备同时跑 4.7 GB 的虚拟机），此时 256 MiB × 并发实例
++        // 的预留会被 jetsam 直接杀掉 —— 表现是进程消失、日志戛然而止。
++        // 置 0 = 不预留，内存随 wasm 增长动态扩展，代价是偶尔需要重新映射。
++        let reservation = if cfg!(target_os = "ios") {
++            0
++        } else {
++            MAX_WASM_MEMORY_BYTES as u64
++        };
 +        config.async_support(true).consume_fuel(true).max_wasm_stack(max_wasm_stack_bytes()).async_stack_zeroing(true)
-             .memory_reservation(MAX_WASM_MEMORY_BYTES as u64).memory_guard_size(64 * 1024);
++            .memory_reservation(reservation).memory_guard_size(64 * 1024);
          let mut fallback = config.clone();
          let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
-@@ -67,6 +132,11 @@ fn engine() -> Result<Engine, String> {
+         // Windows 表池会提前提交全部表空间；仅 Linux 使用大型底层池。
+@@ -37,7 +114,7 @@ fn engine() -> Result<Engine, String> {
+                 .max_memory_size(MAX_WASM_MEMORY_BYTES).max_tables_per_module(2).table_elements(100_000)
+                 .max_unused_warm_slots(8).linear_memory_keep_resident(0)
+                 .table_keep_resident(0).async_stack_keep_resident(0).decommit_batch_size(1);
+-            config.memory_reservation(MAX_WASM_MEMORY_BYTES as u64).memory_guard_size(64 * 1024)
++            config.memory_reservation(reservation).memory_guard_size(64 * 1024)
+                 .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
+         }
+         let directory = crate::server::config::config_dir().join("wasm-cache");
+@@ -50,6 +127,11 @@ fn engine() -> Result<Engine, String> {
+             Ok(cache) => { fallback.cache(Some(cache.clone())); config.cache(Some(cache)); }
+             Err(error) => crate::server::logging::log("[Plugin]", &format!("Wasm 编译缓存不可用，本次重新编译：{error}")),
+         }
++        crate::server::logging::log(
++            "[Plugin]",
++            &format!("Wasm 引擎参数：内存预留={reservation} 字节，栈上限={} 字节，策略={}",
++                max_wasm_stack_bytes(), strategy_label()),
++        );
+         match Engine::new(&config) {
+             Ok(engine) => {
+                 ALLOCATION.store(if pooling { 1 } else { 2 }, Ordering::Release);
+@@ -67,6 +149,11 @@ fn engine() -> Result<Engine, String> {
      }).clone()
  }
  
@@ -171,7 +254,7 @@ index 1485e99..2028f79 100644
  fn slots() -> &'static Semaphore {
      static SLOTS: OnceLock<Semaphore> = OnceLock::new();
      SLOTS.get_or_init(|| {
-@@ -96,10 +166,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+@@ -96,10 +183,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
          if !bytes.starts_with(b"\0asm\x01\0\0\0") { return Err("插件入口不是 Wasm 模块".into()); }
          // 摘要与缓存键均来自本次读取的原始模块；缓存不保存实例、账号或宿主权限。
          let digest = format!("{:x}", Sha256::digest(&bytes));
