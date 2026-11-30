@@ -80,11 +80,28 @@ public final class GatewayBridge: NSObject {
     ///
     /// 写完把信号恢复默认再重新抛出，系统的 .ips 报告照常生成。
     private static var crashFd: Int32 = -1
+    private static var crashAltStack: UnsafeMutableRawPointer?
     private static var crashBuffer = [UInt8](repeating: 0, count: 160)
 
     static func installCrashHandler() {
         crashFd = open(logURL().path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
         guard crashFd >= 0 else { return }
+
+        // ── 备用信号栈 ────────────────────────────────────────────
+        // 栈溢出引发的 SIGSEGV 里，处理器**必须**在另一条栈上运行才跑得起来：
+        // 否则它一进来就再次踩到已经耗尽的主栈，直接二次 fault，系统只能
+        // 用 SIGKILL 收场 —— 表现就是「日志戛然而止，连 [crash] 都没有」。
+        // 之前几次崩溃正好是这个形态，所以要装上 sigaltstack。
+        if crashAltStack == nil {
+            let size = 64 * 1024
+            let stack = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 16)
+            crashAltStack = stack
+            var description = stack_t()
+            description.ss_sp = stack
+            description.ss_size = size
+            description.ss_flags = 0
+            sigaltstack(&description, nil)
+        }
 
         for sig in [SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE, SIGTRAP] {
             var action = sigaction()
@@ -94,7 +111,7 @@ public final class GatewayBridge: NSObject {
                 signal(signo, SIG_DFL)
                 raise(signo)
             }
-            action.sa_flags = SA_SIGINFO
+            action.sa_flags = SA_SIGINFO | SA_ONSTACK
             sigaction(sig, &action, nil)
         }
     }
