@@ -69,7 +69,7 @@ index 4dab8aa..6332bec 100644
          Ok(operation) => ok_json(json!({ "operation": operation })),
          Err(error) => management_error(400, error),
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs
-index ed988e9..f1791ea 100644
+index ed988e9..bce7ee8 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs
 @@ -37,12 +37,14 @@ pub(super) async fn install(
@@ -87,7 +87,7 @@ index ed988e9..f1791ea 100644
          let installed = tokio::task::spawn_blocking(move || prepared.install_pending_changed(change)).await
              .map_err(|error| format!("插件安装任务中断：{error}"))
              .and_then(|result| result);
-@@ -57,7 +59,10 @@ pub(super) async fn install(
+@@ -57,17 +59,26 @@ pub(super) async fn install(
          };
          set_stage(&id, "loading");
          let source = transaction.take_start_source();
@@ -96,9 +96,25 @@ index ed988e9..f1791ea 100644
 +        crate::server::logging::log("[Plugin]", &format!(
 +            "安装诊断 [{id}] 阶段：启动结束，结果={}", if started.is_ok() { "成功" } else { "失败" }));
          if let Err(error) = &started {
++            crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 新插件启动失败，开始回滚：{error}"));
              set_stage(&id, "restoring");
++            crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 回滚：停止失败的新插件"));
              if let Err(stop) = scope.stop().await {
-@@ -76,12 +81,17 @@ pub(super) async fn install(
+                 switch.clear_adapters();
+                 return Err(format!("新插件启动失败：{error}；{stop}；旧版本备份已保留"));
+             }
+             switch.clear_adapters();
++            crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 回滚：还原文件"));
+             tokio::task::spawn_blocking(move || transaction.rollback()).await
+                 .map_err(|error| format!("恢复插件任务中断：{error}"))??;
++            crate::server::logging::log("[Plugin]", &format!("安装诊断 [{id}] 回滚：重启原插件"));
+             let recovery = scope.start(&store).await;
++            crate::server::logging::log("[Plugin]", &format!(
++                "安装诊断 [{id}] 回滚：原插件重启{}", if recovery.is_ok() { "成功" } else { "失败" }));
+             drop(switch);
+             scope.refresh_catalogs();
+             return Err(with_recovery(format!("新插件启动失败：{error}"), recovery));
+@@ -76,12 +87,17 @@ pub(super) async fn install(
              // 不同事务或重复回执只取消可信绑定，不把普通已加载插件冒充安装失败。
              let _ = transaction.accept_start(receipt);
          }
@@ -366,7 +382,7 @@ index c8496c0..c910e5e 100644
          #[cfg(windows)] {
              roots.extend(registry(name));
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
-index a5a190c..4497b3a 100644
+index a5a190c..c10bd68 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
 @@ -151,7 +151,22 @@ impl Runtime {
@@ -443,7 +459,7 @@ index a5a190c..4497b3a 100644
          store.data().diagnostics.phase("decoding");
          let pointer = (packed & 0xffff_ffff) as usize;
          let length = (packed >> 32) as usize;
-@@ -629,6 +667,15 @@ impl Runtime {
+@@ -629,6 +667,22 @@ impl Runtime {
          if length > store.data().context.message_limit() { return Err(wasmtime::Error::msg("Wasm 输出消息过大")); }
          let data = memory.data(&*store).get(pointer..pointer.checked_add(length).ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?)
              .ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?;
@@ -457,6 +473,13 @@ index a5a190c..4497b3a 100644
 +            other => format!("{}", other),
 +        };
 +        crate::server::logging::log("[Plugin]", &format!("{tag} 输出解析完成：{shape}"));
++        // 插件返回 error 时把内容也记下来 —— 这是判断「为什么启动失败」的唯一线索。
++        // 错误串不含账号凭证，可以落日志。
++        if let Some(error) = parsed.get("error") {
++            let text = error.as_str().map(str::to_string).unwrap_or_else(|| error.to_string());
++            let brief: String = text.chars().take(400).collect();
++            crate::server::logging::log("[Plugin]", &format!("{tag} 插件返回错误：{brief}"));
++        }
 +        Ok(parsed)
      }
  }
