@@ -1,0 +1,20 @@
+# 独立的基准 crate：对比 wasm 后端（cranelift 原生 vs pulley 解释器）。
+#
+# 为什么不放在 ../src/bin/ 里：那个位置属于 agent2api-ios-host 包，
+# 编译 bin 会连带把整个 agent2api-server（依赖树巨大）在 release 下重编一遍，
+# 实测一小时都编不完。这里只依赖 wasmtime，十来分钟就好。
+#
+# 用法：
+#   cd bench && cargo run --release -- 某个插件.wasm
+[package]
+name = "wasm-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+wasmtime = { version = "36", default-features = false, features = [
+  "async", "cranelift", "pulley", "runtime", "std", "wat",
+] }
