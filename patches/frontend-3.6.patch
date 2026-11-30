@@ -1,8 +1,8 @@
 diff --git a/desktop-tauri/mobile/src/App.tsx b/desktop-tauri/mobile/src/App.tsx
-index b217416..fbfac4b 100644
+index b217416..da59a9e 100644
 --- a/desktop-tauri/mobile/src/App.tsx
 +++ b/desktop-tauri/mobile/src/App.tsx
-@@ -24,6 +24,14 @@ import {
+@@ -24,6 +24,13 @@ import {
  import { NotificationSheet } from './views/NotificationSheet'
  import { OauthSheet } from './views/OauthSheet'
  import { PricingSheet } from './views/PricingSheet'
@@ -12,12 +12,11 @@ index b217416..fbfac4b 100644
 +import { ReportView } from './views/ReportView'
 +import { ProxiesView } from './views/ProxiesView'
 +import { ToolsView } from './views/ToolsView'
-+import { AgentsView } from './views/AgentsView'
 +import { DocsView } from './views/DocsView'
  import { SettingsView } from './views/SettingsView'
  
  function ActiveSheetHost() {
-@@ -76,6 +84,8 @@ export function App() {
+@@ -76,6 +83,8 @@ export function App() {
    const { tab, packaged, server, authLost } = useStore()
  
    useEffect(() => {
@@ -26,7 +25,7 @@ index b217416..fbfac4b 100644
      if (server?.base) {
        void store.refresh(true)
      }
-@@ -144,6 +154,14 @@ export function App() {
+@@ -144,6 +153,13 @@ export function App() {
        {tab === 'models' ? <ModelsView /> : null}
        {tab === 'routing' ? <RoutingView /> : null}
        {tab === 'keys' ? <KeysView /> : null}
@@ -36,72 +35,13 @@ index b217416..fbfac4b 100644
 +      {tab === 'report' ? <ReportView /> : null}
 +      {tab === 'proxies' ? <ProxiesView /> : null}
 +      {tab === 'tools' ? <ToolsView /> : null}
-+      {tab === 'agent' ? <AgentsView /> : null}
 +      {tab === 'docs' ? <DocsView /> : null}
        {tab === 'chat' ? <ChatView /> : null}
        {tab === 'settings' ? <SettingsView /> : null}
        <NavigationDock />
 diff --git a/desktop-tauri/mobile/src/core/api-agents.ts b/desktop-tauri/mobile/src/core/api-agents.ts
-new file mode 100644
-index 0000000..1a7de77
---- /dev/null
-+++ b/desktop-tauri/mobile/src/core/api-agents.ts
-@@ -0,0 +1,55 @@
-+/**
-+ * Agent 客户端接入 API（手机端）。
-+ *
-+ * 桌面端「Agent 配置」页把本网关接入 Claude Code / Codex / Cline 等编码
-+ * Agent。手机上不能改那些客户端的配置文件（文件在**电脑上**），
-+ * 所以这里只做「查看 + 生成可复制的配置片段」：
-+ *   · 列出已检测到的客户端与接入状态
-+ *   · 展开某个客户端，给出协议 / Base URL / Key 的 JSON 片段供复制
-+ * 真正的一键接入要在桌面端完成。
-+ */
-+import { apiCall } from './client'
-+
-+export type AgentProfile = {
-+  id: string
-+  name?: string
-+  protocol?: string
-+  baseUrl?: string
-+  model?: string
-+  provider?: string
-+  enabled?: boolean
-+  kind?: string
-+  models?: Array<{ id?: string; name?: string }>
-+}
-+
-+export type AgentClient = {
-+  id: string
-+  name?: string
-+  vendor?: string
-+  version?: string
-+  installed?: boolean
-+  detected?: boolean
-+  detectionState?: string
-+  writable?: boolean
-+  supportsGateway?: boolean
-+  protocols?: string[]
-+  configPath?: string
-+  configurations?: AgentProfile[]
-+  applied?: { canUndo?: boolean; canDisconnect?: boolean }
-+}
-+
-+export type AgentsPayload = {
-+  clients?: AgentClient[]
-+  gateway?: {
-+    baseUrl?: string
-+    requiresKey?: boolean
-+    keys?: Array<{ id?: string; name?: string }>
-+    defaultModel?: string
-+  }
-+  detectedAt?: number
-+  applied?: boolean
-+}
-+
-+export function fetchAgents(signal?: AbortSignal, refresh = false): Promise<AgentsPayload> {
-+  return apiCall(`/api/agents${refresh ? '?refresh=1' : ''}`, { signal })
-+}
+deleted file mode 100644
+index e69de29..0000000
 diff --git a/desktop-tauri/mobile/src/core/api-extras.ts b/desktop-tauri/mobile/src/core/api-extras.ts
 index ee13722..d53e2e0 100644
 --- a/desktop-tauri/mobile/src/core/api-extras.ts
@@ -597,10 +537,10 @@ index 405c1fb..6b98435 100644
  
  export function apiBase(): string {
 diff --git a/desktop-tauri/mobile/src/core/store.ts b/desktop-tauri/mobile/src/core/store.ts
-index f0fc9fd..ccc3150 100644
+index f0fc9fd..babd4a7 100644
 --- a/desktop-tauri/mobile/src/core/store.ts
 +++ b/desktop-tauri/mobile/src/core/store.ts
-@@ -30,10 +30,37 @@ import {
+@@ -30,10 +30,36 @@ import {
    type ServerEntry,
  } from './servers'
  
@@ -620,7 +560,6 @@ index f0fc9fd..ccc3150 100644
 +  | 'report'
 +  | 'proxies'
 +  | 'tools'
-+  | 'agent'
 +  | 'docs'
 +  | 'settings'
  export type ThemeMode = 'system' | 'light' | 'dark'
@@ -634,12 +573,12 @@ index f0fc9fd..ccc3150 100644
 +export const WIDE_NAV_TABS: readonly TabId[] = [
 +  'dashboard', 'checkin', 'scheduled', 'accounts', 'models', 'routing',
 +  'keys', 'requests', 'logs', 'plugins', 'report', 'proxies',
-+  'tools', 'agent', 'docs', 'chat', 'settings',
++  'tools', 'docs', 'chat', 'settings',
 +]
  export const ALL_TAB_IDS: readonly TabId[] = [
    'dashboard',
    'checkin',
-@@ -43,14 +70,44 @@ export const ALL_TAB_IDS: readonly TabId[] = [
+@@ -43,14 +69,43 @@ export const ALL_TAB_IDS: readonly TabId[] = [
    'models',
    'routing',
    'keys',
@@ -649,7 +588,6 @@ index f0fc9fd..ccc3150 100644
 +  'report',
 +  'proxies',
 +  'tools',
-+  'agent',
 +  'docs',
    'settings',
  ]
@@ -685,7 +623,7 @@ index f0fc9fd..ccc3150 100644
    | { kind: 'account-detail'; account: Account }
    | { kind: 'model-test'; model: ManageModel }
    | { kind: 'model-mappings' }
-@@ -136,7 +193,7 @@ function readStoredNavTabs(): TabId[] {
+@@ -136,7 +191,7 @@ function readStoredNavTabs(): TabId[] {
      for (const id of valid) if (!unique.includes(id)) unique.push(id)
      if (!unique.includes('dashboard')) unique.unshift('dashboard')
      if (!unique.includes('settings')) unique.push('settings')
@@ -694,7 +632,7 @@ index f0fc9fd..ccc3150 100644
    } catch {
      return [...DEFAULT_NAV_TABS]
    }
-@@ -149,7 +206,7 @@ function saveNavTabs(tabs: TabId[]): TabId[] {
+@@ -149,7 +204,7 @@ function saveNavTabs(tabs: TabId[]): TabId[] {
    }
    if (!unique.includes('dashboard')) unique.unshift('dashboard')
    if (!unique.includes('settings')) unique.push('settings')
@@ -703,7 +641,7 @@ index f0fc9fd..ccc3150 100644
    try {
      localStorage.setItem(NAV_TABS_KEY, JSON.stringify(normalized))
    } catch {
-@@ -218,6 +275,30 @@ export const store = {
+@@ -218,6 +273,30 @@ export const store = {
      patchState({ tab: target, sheet: null })
    },
  
@@ -735,7 +673,7 @@ index f0fc9fd..ccc3150 100644
      const navTabs = saveNavTabs(next)
      patchState({ navTabs })
 diff --git a/desktop-tauri/mobile/src/ui/components.tsx b/desktop-tauri/mobile/src/ui/components.tsx
-index 32b73d3..e56d07f 100644
+index 32b73d3..87add92 100644
 --- a/desktop-tauri/mobile/src/ui/components.tsx
 +++ b/desktop-tauri/mobile/src/ui/components.tsx
 @@ -30,8 +30,7 @@ export function CommonScaffold({
@@ -748,7 +686,7 @@ index 32b73d3..e56d07f 100644
                onClick={onBack}
                aria-label={t('返回')}
              >
-@@ -105,6 +104,14 @@ export const TAB_CATALOG: ReadonlyArray<TabMeta> = [
+@@ -105,6 +104,13 @@ export const TAB_CATALOG: ReadonlyArray<TabMeta> = [
    { id: 'models', label: '模型', subtitle: '模型启停、在线测试与别名映射', icon: 'cube' },
    { id: 'routing', label: '路由', subtitle: '调度顺序、策略与超时参数', icon: 'route' },
    { id: 'keys', label: 'Key', subtitle: '管理客户端接入密钥与权限范围', icon: 'key' },
@@ -758,12 +696,11 @@ index 32b73d3..e56d07f 100644
 +  { id: 'report', label: '报表', subtitle: '请求量、Token 与费用统计', icon: 'dashboard' },
 +  { id: 'proxies', label: '代理', subtitle: 'HTTP / SOCKS5 代理池与连通性测试', icon: 'globe' },
 +  { id: 'tools', label: '工具', subtitle: '网页搜索、视觉模型与图片任务', icon: 'sliders' },
-+  { id: 'agent', label: 'Agent', subtitle: '编码客户端接入状态与配置片段', icon: 'terminal' },
 +  { id: 'docs', label: '文档', subtitle: '接口地址、端点速查与 curl 示例', icon: 'forwarding' },
    { id: 'settings', label: '设置', subtitle: '外观、导航与系统工具', icon: 'settings', required: true },
  ]
  
-@@ -124,7 +131,14 @@ export function NavigationDock() {
+@@ -124,7 +130,14 @@ export function NavigationDock() {
        <nav
          className='fc-dock'
          aria-label={t('主导航')}
@@ -779,7 +716,7 @@ index 32b73d3..e56d07f 100644
        >
          <div
            className='fc-dock-lens'
-@@ -489,8 +503,7 @@ export function BottomSheet({
+@@ -489,8 +502,7 @@ export function BottomSheet({
              {actions}
              <button
                type='button'
@@ -789,7 +726,7 @@ index 32b73d3..e56d07f 100644
                onClick={onClose}
                aria-label={t('关闭')}
              >
-@@ -524,25 +537,13 @@ export function EmptyBlock({
+@@ -524,25 +536,13 @@ export function EmptyBlock({
  }) {
    const detail = description ?? subtitle
    return (
@@ -1257,165 +1194,8 @@ index 15585ea..327f20d 100644
          open={filterOpen}
          filters={filters}
 diff --git a/desktop-tauri/mobile/src/views/AgentsView.tsx b/desktop-tauri/mobile/src/views/AgentsView.tsx
-new file mode 100644
-index 0000000..1a02d2f
---- /dev/null
-+++ b/desktop-tauri/mobile/src/views/AgentsView.tsx
-@@ -0,0 +1,154 @@
-+import { useCallback, useEffect, useState } from 'react'
-+import {
-+  fetchAgents,
-+  type AgentClient,
-+  type AgentsPayload,
-+} from '../core/api-agents'
-+import { copyText } from '../core/format'
-+import { t } from '../core/i18n'
-+import { store, useStore } from '../core/store'
-+import {
-+  BottomSheet,
-+  CommonScaffold,
-+  EmptyBlock,
-+  ListGroup,
-+  ListItem,
-+  SegmentedControl,
-+  TonalChip,
-+  TonalIconButton,
-+} from '../ui/components'
-+
-+/**
-+ * Agent 客户端接入：对齐桌面端「Agent 配置」页的查看与配置片段能力。
-+ *
-+ * 手机上不能写电脑上的客户端配置文件（那份文件在网关所在机器上），
-+ * 一键接入必须在桌面端做。这里能做的是：看到检测到哪些客户端、接入状态、
-+ * 以及复制一个可直接粘到客户端的 JSON 配置片段。
-+ */
-+type Filter = 'all' | 'connected' | 'available'
-+
-+const FILTERS: Array<{ id: Filter; label: string }> = [
-+  { id: 'all', label: t('全部') },
-+  { id: 'connected', label: t('已接入') },
-+  { id: 'available', label: t('可接入') },
-+]
-+
-+export function AgentsView() {
-+  const { server, revision, navTabs } = useStore()
-+  const [data, setData] = useState<AgentsPayload | null>(null)
-+  const [filter, setFilter] = useState<Filter>('all')
-+  const [keyword, setKeyword] = useState('')
-+  const [detail, setDetail] = useState<AgentClient | null>(null)
-+  const [loading, setLoading] = useState(false)
-+
-+  const load = useCallback(async () => {
-+    if (!server?.base) return
-+    setLoading(true)
-+    try {
-+      setData(await fetchAgents())
-+    } catch (err) {
-+      store.toast(err instanceof Error ? err.message : t('加载 Agent 失败'), 'danger')
-+    } finally {
-+      setLoading(false)
-+    }
-+  }, [server?.base])
-+
-+  useEffect(() => {
-+    void load()
-+    // eslint-disable-next-line react-hooks/exhaustive-deps
-+  }, [revision, load])
-+
-+  const clients = (data?.clients || []).filter(client => {
-+    const q = keyword.trim().toLowerCase()
-+    if (q && !(client.name || client.id).toLowerCase().includes(q)) return false
-+    if (filter === 'connected') return Boolean(client.applied?.canDisconnect)
-+    if (filter === 'available') return Boolean(client.supportsGateway && client.writable)
-+    return true
-+  })
-+
-+  const configSnippet = (client: AgentClient): string => {
-+    const proto = client.protocols?.[0] || 'openai_chat'
-+    const base = data?.gateway?.baseUrl || ''
-+    const baseUrl = proto === 'anthropic' ? base : `${base.replace(/\/$/, '')}/v1`
-+    return JSON.stringify({
-+      protocol: proto,
-+      baseUrl,
-+      model: data?.gateway?.defaultModel || 'auto',
-+      apiKey: '<在网关 Key 页创建>',
-+    }, null, 2)
-+  }
-+
-+  return (
-+    <CommonScaffold
-+      title={t('Agent 配置')}
-+      badge={<TonalChip tone='neutral'>{clients.length}</TonalChip>}
-+      onBack={navTabs.includes('agent') ? undefined : () => store.returnFromSubPage()}
-+      stickyHeader={
-+        <div className='fc-filter-stack'>
-+          <SegmentedControl value={filter} options={FILTERS} onChange={setFilter} />
-+          <input className='fc-input' value={keyword} onChange={e => setKeyword(e.target.value)}
-+            placeholder={t('搜索客户端…')} aria-label={t('搜索客户端')} />
-+        </div>
-+      }
-+      actions={
-+        <>
-+          <TonalIconButton icon='refresh' title={t('重新检测')} disabled={loading}
-+            onClick={() => void fetchAgents(undefined, true).then(setData).catch(() => {})} />
-+        </>
-+      }
-+    >
-+      {clients.length === 0 && !loading ? (
-+        <EmptyBlock icon='terminal' title={t('没有检测到编码 Agent')}
-+          description={t('这台手机上没有可写的客户端配置；一键接入请在桌面端完成')} />
-+      ) : (
-+        <ListGroup>
-+          {clients.map(client => (
-+            <ListItem
-+              key={client.id}
-+              icon='terminal'
-+              title={client.name || client.id}
-+              subtitle={`${client.vendor || client.id}${client.version ? ` v${client.version}` : ''} · ${client.protocols?.join(' / ') || '—'}`}
-+              trailing={
-+                <TonalChip tone={client.applied?.canDisconnect ? 'success' : client.supportsGateway ? 'primary' : 'neutral'}>
-+                  {client.applied?.canDisconnect ? t('已接入') : client.supportsGateway ? t('可接入') : t('只读')}
-+                </TonalChip>
-+              }
-+              chevron
-+              onClick={() => setDetail(client)}
-+            />
-+          ))}
-+        </ListGroup>
-+      )}
-+
-+      {data?.gateway?.baseUrl ? (
-+        <div className='fc-text-note fc-mt-2'>
-+          {t('网关地址')}: {data.gateway.baseUrl}
-+        </div>
-+      ) : null}
-+
-+      <BottomSheet open={Boolean(detail)} title={detail?.name || t('客户端详情')} onClose={() => setDetail(null)}>
-+        {detail ? (
-+          <div className='fc-detail-stack'>
-+            <div className='fc-kv'><span>{t('标识')}</span><span className='fc-mono'>{detail.id}</span></div>
-+            <div className='fc-kv'><span>{t('状态')}</span><span>{detail.detectionState || (detail.installed ? t('已安装') : t('未安装'))}</span></div>
-+            <div className='fc-kv'><span>{t('可写')}</span><span>{detail.writable ? t('是') : t('否')}</span></div>
-+            <div className='fc-kv'><span>{t('协议')}</span><span>{detail.protocols?.join(' / ') || '—'}</span></div>
-+            <div className='fc-subsection'>
-+              <div className='fc-row-between'>
-+                <div className='fc-form-label' style={{ marginBottom: 0 }}>{t('配置片段（复制到客户端）')}</div>
-+                <TonalIconButton icon='copy' title={t('复制')} onClick={() => {
-+                  void copyText(configSnippet(detail))
-+                  store.toast(t('已复制'), 'success')
-+                }} />
-+              </div>
-+              <pre className='fc-code'>{configSnippet(detail)}</pre>
-+            </div>
-+            <div className='fc-text-note'>
-+              {t('一键写入配置文件需要在网关所在电脑的桌面端操作；手机上只能查看与复制。')}
-+            </div>
-+          </div>
-+        ) : null}
-+      </BottomSheet>
-+    </CommonScaffold>
-+  )
-+}
+deleted file mode 100644
+index e69de29..0000000
 diff --git a/desktop-tauri/mobile/src/views/AuthView.tsx b/desktop-tauri/mobile/src/views/AuthView.tsx
 index 7dacd64..8a26187 100644
 --- a/desktop-tauri/mobile/src/views/AuthView.tsx
