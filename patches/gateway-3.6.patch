@@ -68,6 +68,30 @@ index 4a463da..e8325f9 100644
      match plugin_host::operations::start(id, action, target).await {
          Ok(operation) => ok_json(json!({ "operation": operation })),
          Err(error) => management_error(400, error),
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
+index baf0b3c..d245a86 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
+@@ -575,13 +575,19 @@ async fn start_pack_inner(
+                     super::schedules::load(&host, &id).await;
+                 }
+                 let kind = plugin_kind(&id);
++                logging::log("Plugin", &format!("装载诊断 [{id}] 阶段：缓存默认模型"));
+                 if let Some((models, at)) = super::rpc_cache::set_defaults(&id, info.default_models.clone()) {
+                     restored.push(format!("{id}（{models} 个，{}）", crate::server::core::providers::catalog_cache::age_text(at)));
+                 }
++                logging::log("Plugin", &format!("装载诊断 [{id}] 阶段：重建模型目录"));
+                 if super::wasm::catalog::enabled(&id) { super::wasm::catalog::rebuild(&id); }
++                logging::log("Plugin", &format!("装载诊断 [{id}] 阶段：构造适配器"));
+                 let mut adapter = RpcAdapter::new(id.clone(), kind, host.clone(), info);
++                logging::log("Plugin", &format!("装载诊断 [{id}] 阶段：加载能力位"));
+                 adapter.load_capabilities().await;
++                logging::log("Plugin", &format!("装载诊断 [{id}] 阶段：登记适配器"));
+                 adapters.push((id.clone(), Arc::new(adapter)));
++                logging::log("Plugin", &format!("装载诊断 [{id}] 阶段：完成"));
+                 loaded.push(id);
+             }
+             if !host.ready() { return Err("插件在完成登记前已退出".into()); }
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs
 index ed988e9..bce7ee8 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/operations/activation.rs
