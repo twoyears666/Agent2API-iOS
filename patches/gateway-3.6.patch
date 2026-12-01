@@ -156,6 +156,23 @@ index ed988e9..bce7ee8 100644
          result["pack"] = plugin_host::list_packs().into_iter().find(|pack| pack.id == id)
              .map(serde_json::to_value).transpose().map_err(|error| error.to_string())?
              .unwrap_or(Value::Null);
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
+index 3775c5e..fea3ae4 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
+@@ -337,9 +337,12 @@ impl RpcAdapter {
+         cancel: Option<tokio_util::sync::CancellationToken>,
+     ) -> Result<Value, GatewayError> {
+         // 每次调用都先 ensure：崩溃之后第一次调用会重新拉起子进程。
++        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] {method} 阶段：取执行体", self.id));
+         let execution = self.execution().await?;
++        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] {method} 阶段：取活动租约", self.id));
+         let lease = execution.lease.clone().or_else(|| execution.host.activity.acquire())
+             .ok_or_else(|| super::activity::AvailabilityError::Unavailable.gateway())?;
++        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] {method} 阶段：确保宿主就绪", self.id));
+         execution.host
+             .ensure()
+             .await
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 index 1485e99..a4c7c62 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
