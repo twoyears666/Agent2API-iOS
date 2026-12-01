@@ -382,10 +382,34 @@ index c8496c0..c910e5e 100644
          #[cfg(windows)] {
              roots.extend(registry(name));
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
-index a5a190c..92031d6 100644
+index a5a190c..affb942 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
-@@ -151,13 +151,31 @@ impl Runtime {
+@@ -75,6 +75,23 @@ enum InvocationContext {
+     DoubaoRewards(Arc<super::doubao_rewards::Call>),
+ }
+ 
++impl InvocationContext {
++    /// 只给诊断日志用：区分这次调用是从哪个入口进来的。
++    fn kind(&self) -> &'static str {
++        match self {
++            Self::Ordinary => "ordinary",
++            Self::Verification(_) => "verification",
++            Self::Claim(_) => "claim",
++            Self::Managed { .. } => "managed",
++            Self::Conversation(_) => "conversation",
++            Self::DoubaoImage(_) => "doubao-image",
++            Self::DesktopImport(_) => "desktop-import",
++            Self::DesktopLaunch(_) => "desktop-launch",
++            Self::DoubaoRewards(_) => "doubao-rewards",
++        }
++    }
++}
++
+ fn memory(caller: &mut Caller<'_, State>) -> wasmtime::Result<Memory> {
+     caller.get_export("memory").and_then(|export| export.into_memory())
+         .ok_or_else(|| wasmtime::Error::msg("Wasm 缺少内存导出"))
+@@ -151,7 +168,22 @@ impl Runtime {
              caller.data().reply_memory.shrink(length);
              Ok(length as i32)
          }).map_err(|error| error.to_string())?;
@@ -409,16 +433,19 @@ index a5a190c..92031d6 100644
          Ok(Arc::new(Self { shared, module, module_digest, pre }))
      }
  
-     pub(super) fn module_digest(&self) -> &str { &self.module_digest }
- 
-     pub async fn invoke(&self, method: &str, params: Value, timeout: Duration, sink: Option<Sink>) -> Result<Value, proto::WireError> {
+@@ -241,6 +273,11 @@ impl Runtime {
+     async fn invoke_inner(&self, method: &str, params: Value, timeout: Duration, sink: Option<Sink>,
+         external_cancel: Option<tokio_util::sync::CancellationToken>,
+         entry: InvocationContext) -> Result<Value, proto::WireError> {
++        // 所有调用（普通 / 领取 / 签到 / 校验 / 托管 / 桌面启动）都汇到这一层，
++        // 日志放这里才能覆盖全部入口 —— 之前放在 invoke 上，专用入口就漏了。
 +        crate::server::logging::log("[Plugin]", &format!(
-+            "Wasm 诊断 调用方法 [{method}]，参数 {} 字节，超时 {:?}",
-+            serde_json::to_vec(&params).map(|bytes| bytes.len()).unwrap_or(0), timeout));
-         self.invoke_inner(method, params, timeout, sink, None, InvocationContext::Ordinary).await
-     }
- 
-@@ -604,24 +622,47 @@ impl Runtime {
++            "Wasm 诊断 调用方法 [{method}]，参数 {} 字节，超时 {:?}，入口 {:?}",
++            serde_json::to_vec(&params).map(|bytes| bytes.len()).unwrap_or(0), timeout, entry.kind()));
+         let cancel = sink.as_ref().map(|sink| sink.cancel.clone())
+             .or(external_cancel)
+             .unwrap_or_else(|| self.shared.cancel.child_token());
+@@ -604,24 +641,47 @@ impl Runtime {
          store.set_fuel(fuel)?;
          store.data().diagnostics.phase("instantiating");
          store.data().capture(store.get_fuel().ok(), None);
@@ -468,7 +495,7 @@ index a5a190c..92031d6 100644
          store.data().diagnostics.phase("decoding");
          let pointer = (packed & 0xffff_ffff) as usize;
          let length = (packed >> 32) as usize;
-@@ -629,6 +670,22 @@ impl Runtime {
+@@ -629,6 +689,22 @@ impl Runtime {
          if length > store.data().context.message_limit() { return Err(wasmtime::Error::msg("Wasm 输出消息过大")); }
          let data = memory.data(&*store).get(pointer..pointer.checked_add(length).ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?)
              .ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?;
