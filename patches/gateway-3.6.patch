@@ -68,6 +68,25 @@ index 4a463da..e8325f9 100644
      match plugin_host::operations::start(id, action, target).await {
          Ok(operation) => ok_json(json!({ "operation": operation })),
          Err(error) => management_error(400, error),
+diff --git a/desktop-tauri/src-tauri/server/src/server/config/mod.rs b/desktop-tauri/src-tauri/server/src/server/config/mod.rs
+index e006897..380b595 100644
+--- a/desktop-tauri/src-tauri/server/src/server/config/mod.rs
++++ b/desktop-tauri/src-tauri/server/src/server/config/mod.rs
+@@ -1742,7 +1742,13 @@ pub fn set_retry(patch: RetryPatch) -> bool {
+ /// 与 `retry_settings()` 同一取舍：转发层每次发送、每个分片都要取一次，
+ /// 读锁取一份 `Copy` 快照即可。未初始化时给默认值。
+ pub fn timeout_settings() -> TimeoutSettings {
+-    if let Ok(guard) = CONFIG.read() {
++    // ── 为什么用 try_read 而不是 read ───────────────────────────
++    // 这个函数在**插件调用的热路径**上（每次 RPC 都要带超时参数）。
++    // 如果此时别处持有写锁（配置保存、安装流程），`read()` 会一直阻塞，
++    // 而持锁方可能正在等这次插件调用返回 —— 直接死锁，表现是 App 卡死、
++    // 日志停在调用前一行、连崩溃信号都没有。
++    // 超时参数不是关键数据：读不到就退回默认值，绝不阻塞调用链。
++    if let Ok(guard) = CONFIG.try_read() {
+         if let Some(config) = guard.as_ref() {
+             return config.timeouts;
+         }
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
 index baf0b3c..d245a86 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/bootstrap.rs
@@ -157,7 +176,7 @@ index ed988e9..bce7ee8 100644
              .map(serde_json::to_value).transpose().map_err(|error| error.to_string())?
              .unwrap_or(Value::Null);
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
-index 3775c5e..fea3ae4 100644
+index 3775c5e..bfc7a4b 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 @@ -337,9 +337,12 @@ impl RpcAdapter {
@@ -173,6 +192,18 @@ index 3775c5e..fea3ae4 100644
          execution.host
              .ensure()
              .await
+@@ -434,9 +437,11 @@ impl RpcAdapter {
+     }
+ 
+     fn base(&self) -> serde_json::Map<String, Value> {
++        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] 阶段：构造基础参数", self.id));
+         let mut map = serde_json::Map::new();
+         map.insert("provider".into(), Value::String(self.id.to_string()));
+         let timeouts = crate::server::config::timeout_settings();
++        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] 阶段：超时参数已取", self.id));
+         map.insert("timeouts".into(), serde_json::json!({
+             "connectSeconds": timeouts.connect_seconds,
+             "headersSeconds": timeouts.headers_seconds,
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 index 1485e99..a4c7c62 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
