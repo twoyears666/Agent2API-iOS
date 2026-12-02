@@ -176,10 +176,26 @@ index ed988e9..bce7ee8 100644
              .map(serde_json::to_value).transpose().map_err(|error| error.to_string())?
              .unwrap_or(Value::Null);
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
-index 3775c5e..bfc7a4b 100644
+index 3775c5e..9ad81aa 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
-@@ -337,9 +337,12 @@ impl RpcAdapter {
+@@ -286,6 +286,7 @@ impl RpcAdapter {
+ 
+     /// 调一次控制面 RPC。
+     async fn control(&self, method: &str, params: Value) -> Result<Value, GatewayError> {
++        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] {method} 进入 control", self.id));
+         self.call(method, params, CONTROL_TIMEOUT).await
+     }
+ 
+@@ -326,6 +327,7 @@ impl RpcAdapter {
+         params: Value,
+         timeout: Duration,
+     ) -> Result<Value, GatewayError> {
++        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] {method} 进入 call", self.id));
+         self.call_with_cancel(method, params, timeout, None).await
+     }
+ 
+@@ -337,9 +339,12 @@ impl RpcAdapter {
          cancel: Option<tokio_util::sync::CancellationToken>,
      ) -> Result<Value, GatewayError> {
          // 每次调用都先 ensure：崩溃之后第一次调用会重新拉起子进程。
@@ -192,7 +208,7 @@ index 3775c5e..bfc7a4b 100644
          execution.host
              .ensure()
              .await
-@@ -434,9 +437,11 @@ impl RpcAdapter {
+@@ -434,15 +439,18 @@ impl RpcAdapter {
      }
  
      fn base(&self) -> serde_json::Map<String, Value> {
@@ -204,6 +220,13 @@ index 3775c5e..bfc7a4b 100644
          map.insert("timeouts".into(), serde_json::json!({
              "connectSeconds": timeouts.connect_seconds,
              "headersSeconds": timeouts.headers_seconds,
+             "streamIdleSeconds": timeouts.stream_idle_seconds,
+             "bodySeconds": timeouts.body_seconds,
+         }));
++        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] 阶段：基础参数已构造完成", self.id));
+         map
+     }
+ 
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 index 1485e99..a4c7c62 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
