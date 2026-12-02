@@ -258,7 +258,7 @@ index 3775c5e..1d378ee 100644
      }
  
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-index 1485e99..a4c7c62 100644
+index 1485e99..571abf2 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 @@ -10,7 +10,35 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
@@ -298,7 +298,7 @@ index 1485e99..a4c7c62 100644
  const MAX_WASM_MEMORY_BYTES: usize = super::manifest::MAX_MEMORY_MIB * 1024 * 1024;
  
  pub(super) fn allocation() -> &'static str {
-@@ -21,12 +49,61 @@ pub(super) fn allocation() -> &'static str {
+@@ -21,12 +49,57 @@ pub(super) fn allocation() -> &'static str {
      }
  }
  
@@ -347,22 +347,18 @@ index 1485e99..a4c7c62 100644
 +        }
 +        // ── iOS 上把「线性内存预留」降到 0 ──────────────────────
 +        // 桌面端预留 256 MiB 虚拟地址空间是有好处的：wasm 内存按需提交，
-+        // 预留只是占地址空间，能避免运行期 mremap。但 iOS 的单进程虚拟
-+        // 地址空间额度比 macOS 紧得多，而且用户设备上常驻着内存大户
-+        // （实测有设备同时跑 4.7 GB 的虚拟机），此时 256 MiB × 并发实例
-+        // 的预留会被 jetsam 直接杀掉 —— 表现是进程消失、日志戛然而止。
-+        // 置 0 = 不预留，内存随 wasm 增长动态扩展，代价是偶尔需要重新映射。
-+        let reservation = if cfg!(target_os = "ios") {
-+            0
-+        } else {
-+            MAX_WASM_MEMORY_BYTES as u64
-+        };
++        // ── 与桌面端保持完全一致 ────────────────────────────────
++        // 这里曾经为 iOS 单独把预留改成 0（当时猜 jetsam），但没有任何证据：
++        // 桌面端用同样的 256 MiB 预留跑同一个插件完全正常，而 iOS 崩。
++        // 在排除掉这个差异之前，不该保留这种「只在一个平台不同」的分支 ——
++        // 它会让「桌面能跑、iOS 崩」这个事实失去参照系。
++        let reservation = MAX_WASM_MEMORY_BYTES as u64;
 +        config.async_support(true).consume_fuel(true).max_wasm_stack(max_wasm_stack_bytes()).async_stack_zeroing(true)
 +            .memory_reservation(reservation).memory_guard_size(64 * 1024);
          let mut fallback = config.clone();
          let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
          // Windows 表池会提前提交全部表空间；仅 Linux 使用大型底层池。
-@@ -37,7 +114,7 @@ fn engine() -> Result<Engine, String> {
+@@ -37,7 +110,7 @@ fn engine() -> Result<Engine, String> {
                  .max_memory_size(MAX_WASM_MEMORY_BYTES).max_tables_per_module(2).table_elements(100_000)
                  .max_unused_warm_slots(8).linear_memory_keep_resident(0)
                  .table_keep_resident(0).async_stack_keep_resident(0).decommit_batch_size(1);
@@ -371,7 +367,7 @@ index 1485e99..a4c7c62 100644
                  .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
          }
          let directory = crate::server::config::config_dir().join("wasm-cache");
-@@ -50,6 +127,11 @@ fn engine() -> Result<Engine, String> {
+@@ -50,6 +123,11 @@ fn engine() -> Result<Engine, String> {
              Ok(cache) => { fallback.cache(Some(cache.clone())); config.cache(Some(cache)); }
              Err(error) => crate::server::logging::log("[Plugin]", &format!("Wasm 编译缓存不可用，本次重新编译：{error}")),
          }
@@ -383,7 +379,7 @@ index 1485e99..a4c7c62 100644
          match Engine::new(&config) {
              Ok(engine) => {
                  ALLOCATION.store(if pooling { 1 } else { 2 }, Ordering::Release);
-@@ -67,6 +149,11 @@ fn engine() -> Result<Engine, String> {
+@@ -67,6 +145,11 @@ fn engine() -> Result<Engine, String> {
      }).clone()
  }
  
@@ -395,7 +391,7 @@ index 1485e99..a4c7c62 100644
  fn slots() -> &'static Semaphore {
      static SLOTS: OnceLock<Semaphore> = OnceLock::new();
      SLOTS.get_or_init(|| {
-@@ -96,10 +183,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+@@ -96,10 +179,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
          if !bytes.starts_with(b"\0asm\x01\0\0\0") { return Err("插件入口不是 Wasm 模块".into()); }
          // 摘要与缓存键均来自本次读取的原始模块；缓存不保存实例、账号或宿主权限。
          let digest = format!("{:x}", Sha256::digest(&bytes));

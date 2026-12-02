@@ -67,6 +67,28 @@ public final class GatewayBridge: NSObject {
     ///
     /// 目录刻意与配置目录（Application Support）分开：Documents 会被 iCloud
     /// 备份、也会出现在「文件」App 里，把数据库放进去既没必要也不安全。
+    /// 心跳：每 2 秒往日志写一行，证明**进程还活着**。
+    ///
+    /// ── 为什么需要 ─────────────────────────────────────────────
+    /// 之前几次日志都是戛然而止，但分不清是「进程死了」还是
+    /// 「某条任务卡住了」。心跳跑在独立的 DispatchQueue 上，
+    /// 只要它还在跳，就说明进程活着、只是业务线程卡住；
+    /// 心跳也停了，才是真的死了。
+    private static var heartbeatTimer: DispatchSourceTimer?
+
+    static func startHeartbeat() {
+        guard heartbeatTimer == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "agent2api.heartbeat"))
+        timer.schedule(deadline: .now() + 2, repeating: 2)
+        var count = 0
+        timer.setEventHandler {
+            count += 1
+            fileLog("心跳 #\(count)")
+        }
+        timer.resume()
+        heartbeatTimer = timer
+    }
+
     /// 崩溃信号处理器：进程死之前把信号与出错地址写进日志。
     ///
     /// ── 为什么需要 ─────────────────────────────────────────────
@@ -401,6 +423,7 @@ public final class GatewayBridge: NSObject {
         let logPath = Self.logURL().path
         // 先把权限与 JIT 自检写进日志，再决定后端
         Self.installCrashHandler()
+        Self.startHeartbeat()
         Self.logPrivilegeDiagnostics()
         let strategy = Self.wasmStrategy()
         Self.fileLog("配置目录 \(home.path)")
