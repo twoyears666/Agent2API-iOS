@@ -175,7 +175,21 @@ pub unsafe extern "C" fn agent2api_ios_start(
     // （server/shutdown.rs 的启动装配段），不在运行时上下文里就 panic。
     // 3.4.2 时代没这个问题 —— 那时它只走 `crate::spawn_task`，那个函数
     // 自带「没有运行时就用全局运行时」的兜底。
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    // ── worker 线程栈：默认 2 MiB 不够 ─────────────────────────
+    // 插件加载链路是深异步调用（bootstrap → load_capabilities → control →
+    // call → call_with_cancel → ensure → call_wasm → invoke_inner），
+    // 每层 async 状态机都在栈上占一份。2 MiB 下会栈溢出。
+    //
+    // 而栈溢出在 iOS 上的表现极其隐蔽：SIGSEGV 处理器**必须**跑在另一条
+    // 栈上（sigaltstack），但 sigaltstack 是**每个线程独立**的 —— 我们只
+    // 在启动线程装过，Tokio worker 没有。于是处理器在耗尽的栈上二次 fault，
+    // 系统直接 SIGKILL：进程消失、日志戛然而止、连 [crash] 行都没有。
+    // 这正是排查了十几轮才定位到的形态。
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .thread_stack_size(8 * 1024 * 1024)
+        .enable_all()
+        .build()
+    {
         Ok(runtime) => runtime,
         Err(error) => {
             set_error(format!("建 Tokio 运行时失败：{error}"));
