@@ -176,10 +176,10 @@ index ed988e9..bce7ee8 100644
              .map(serde_json::to_value).transpose().map_err(|error| error.to_string())?
              .unwrap_or(Value::Null);
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
-index 3775c5e..d0e17c2 100644
+index 3775c5e..c7c80bf 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
-@@ -256,10 +256,40 @@ impl RpcAdapter {
+@@ -256,10 +256,26 @@ impl RpcAdapter {
      }
  
      pub(super) async fn load_capabilities(&mut self) {
@@ -190,20 +190,6 @@ index 3775c5e..d0e17c2 100644
 +        // 图片能力探测不是启动的必要条件：拿不到就按「无图片能力」处理，
 +        // 绝不能让一次探测把整个插件加载卡死（实测在 iOS 上会停在这里，
 +        // 且日志停在调用前一行，连超时都等不到）。
-+        // ── iOS 上跳过图片能力探测 ──────────────────────────────
-+        // 这是一次**可选**探测：拿不到就按「无图片能力」处理，代码本来就
-+        // 接受失败。但实测在 iOS 上，执行到这一步前后进程会被硬杀
-+        // （心跳骤停、无 SIGSEGV/SIGABRT 记录），而同一插件在桌面端完全
-+        // 正常。手机上也不需要插件提供图片生成能力（图在客户端用），
-+        // 所以直接跳过，不让一个可选探测拖死整个插件加载。
-+        if cfg!(target_os = "ios") {
-+            crate::server::logging::log("[Plugin]", &format!(
-+                "RPC 诊断 [{}] iOS 上跳过能力位探测（图片与网页搜索均按不可用处理）", self.id));
-+            self.image_generation = false;
-+            self.image_editing = false;
-+            self.image_models.clear();
-+            return;
-+        }
 +        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] 即将调用 control", self.id));
 +        let probe = tokio::time::timeout(
 +            std::time::Duration::from_secs(8),
@@ -223,7 +209,7 @@ index 3775c5e..d0e17c2 100644
          let capabilities = result.unwrap_or(Value::Null);
          self.image_generation = capabilities.get("generation").and_then(Value::as_bool).unwrap_or(false)
              && self.host.options.wasm.as_ref().is_none_or(|options| options.allows("images.v1"));
-@@ -286,6 +316,7 @@ impl RpcAdapter {
+@@ -286,6 +302,7 @@ impl RpcAdapter {
  
      /// 调一次控制面 RPC。
      async fn control(&self, method: &str, params: Value) -> Result<Value, GatewayError> {
@@ -231,7 +217,7 @@ index 3775c5e..d0e17c2 100644
          self.call(method, params, CONTROL_TIMEOUT).await
      }
  
-@@ -326,6 +357,7 @@ impl RpcAdapter {
+@@ -326,6 +343,7 @@ impl RpcAdapter {
          params: Value,
          timeout: Duration,
      ) -> Result<Value, GatewayError> {
@@ -239,7 +225,7 @@ index 3775c5e..d0e17c2 100644
          self.call_with_cancel(method, params, timeout, None).await
      }
  
-@@ -337,16 +369,32 @@ impl RpcAdapter {
+@@ -337,16 +355,32 @@ impl RpcAdapter {
          cancel: Option<tokio_util::sync::CancellationToken>,
      ) -> Result<Value, GatewayError> {
          // 每次调用都先 ensure：崩溃之后第一次调用会重新拉起子进程。
@@ -279,7 +265,7 @@ index 3775c5e..d0e17c2 100644
          let host = execution.host.clone();
          let method = method.to_string();
          let provider = self.id;
-@@ -434,15 +482,18 @@ impl RpcAdapter {
+@@ -434,15 +468,18 @@ impl RpcAdapter {
      }
  
      fn base(&self) -> serde_json::Map<String, Value> {
@@ -830,3 +816,26 @@ index 4e4ea90..fe605dd 100644
 +        }
 +    })
 +}
+diff --git a/desktop-tauri/src-tauri/server/src/server/logging.rs b/desktop-tauri/src-tauri/server/src/server/logging.rs
+index ac28cbd..bbc9bb4 100644
+--- a/desktop-tauri/src-tauri/server/src/server/logging.rs
++++ b/desktop-tauri/src-tauri/server/src/server/logging.rs
+@@ -228,7 +228,18 @@ pub fn console_line(tag: &str, text: &str) {
+ /// 空文案直接跳过（只打控制台）。级别由 infer_level 推断。
+ pub fn log(tag: &str, text: &str) {
+     console_line(tag, text);
++    // ── 诊断探针只落文件，不入库 ──────────────────────────────
++    // 排查期加的 Wasm/RPC/装载/安装诊断数量多，且集中在插件加载的紧路径上。
++    // 每行入库都要 `block_in_place` + 一次 SQLite 写：几十行连着写会把
++    // worker 线程与数据库连接搅在一起，既拖慢加载，也可能就是静默死亡的
++    // 诱因之一。这些探针的价值在日志文件里，不在面板的日志库里。
+     let trimmed = text.trim();
++    if ["Wasm 诊断", "RPC 诊断", "装载诊断", "安装诊断"]
++        .iter()
++        .any(|prefix| trimmed.starts_with(prefix))
++    {
++        return;
++    }
+     if trimmed.is_empty() {
+         return;
+     }
