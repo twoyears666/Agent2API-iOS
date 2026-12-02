@@ -176,7 +176,7 @@ index ed988e9..bce7ee8 100644
              .map(serde_json::to_value).transpose().map_err(|error| error.to_string())?
              .unwrap_or(Value::Null);
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
-index 3775c5e..1d378ee 100644
+index 3775c5e..c7c80bf 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 @@ -256,10 +256,26 @@ impl RpcAdapter {
@@ -225,7 +225,7 @@ index 3775c5e..1d378ee 100644
          self.call_with_cancel(method, params, timeout, None).await
      }
  
-@@ -337,9 +355,12 @@ impl RpcAdapter {
+@@ -337,16 +355,32 @@ impl RpcAdapter {
          cancel: Option<tokio_util::sync::CancellationToken>,
      ) -> Result<Value, GatewayError> {
          // 每次调用都先 ensure：崩溃之后第一次调用会重新拉起子进程。
@@ -234,11 +234,38 @@ index 3775c5e..1d378ee 100644
 +        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] {method} 阶段：取活动租约", self.id));
          let lease = execution.lease.clone().or_else(|| execution.host.activity.acquire())
              .ok_or_else(|| super::activity::AvailabilityError::Unavailable.gateway())?;
+-        execution.host
+-            .ensure()
+-            .await
+-            .map_err(|e| {
+-                if strict::applies(self.id) { strict::fatal(self.id, 503, "runtime_transport_unavailable") }
+-                else { GatewayError::with_status(503, format!("提供商插件不可用：{e}")) }
+-            })?;
 +        crate::server::logging::log("[Plugin]", &format!("RPC 诊断 [{}] {method} 阶段：确保宿主就绪", self.id));
-         execution.host
-             .ensure()
-             .await
-@@ -434,15 +455,18 @@ impl RpcAdapter {
++        // ── wasm 宿主必须跳过 ensure ────────────────────────────
++        // `ensure()` 的语义是「确认子进程在跑，崩了就重新拉起」——
++        // 这是 native 插件的东西。wasm 宿主是进程内实例，没有子进程。
++        //
++        // 实测：iOS 上执行到这里进程就被硬杀（心跳停止、无 SIGSEGV/SIGABRT
++        // 记录）。沙箱下尝试拉起子进程正是这种「不可捕获、无日志」的死法。
++        if execution.host.options.wasm.is_some() {
++            crate::server::logging::log("[Plugin]", &format!(
++                "RPC 诊断 [{}] {method} 阶段：wasm 宿主跳过 ensure（无子进程）", self.id));
++        } else {
++            execution.host
++                .ensure()
++                .await
++                .map_err(|e| {
++                    if strict::applies(self.id) { strict::fatal(self.id, 503, "runtime_transport_unavailable") }
++                    else { GatewayError::with_status(503, format!("提供商插件不可用：{e}")) }
++                })?;
++            crate::server::logging::log("[Plugin]", &format!(
++                "RPC 诊断 [{}] {method} 阶段：ensure 完成", self.id));
++        }
+         let host = execution.host.clone();
+         let method = method.to_string();
+         let provider = self.id;
+@@ -434,15 +468,18 @@ impl RpcAdapter {
      }
  
      fn base(&self) -> serde_json::Map<String, Value> {
