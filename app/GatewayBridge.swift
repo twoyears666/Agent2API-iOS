@@ -190,8 +190,10 @@ public final class GatewayBridge: NSObject {
     ///   1. 用 csops 读本进程的代码签名标志位（是否被当作 platform binary、
     ///      是否允许调试、是否强制库校验……）
     ///   2. 问系统是否支持 JIT 写保护（pthread_jit_write_protect_supported_np）
-    ///   3. 试 mmap RWX + 写入 + mprotect RX（之前的探测）
-    ///   4. **真的调用**那段 JIT 代码 —— 这是决定性的一步。若这里崩，
+    ///   3. 用 memorystatus_control 读/写本进程的 jetsam 内存上限
+    ///      （entitlement 只是「允许你要」，不调用内核不会主动加额度）
+    ///   4. 试 mmap RWX + 写入 + mprotect RX（之前的探测）
+    ///   5. **真的调用**那段 JIT 代码 —— 这是决定性的一步。若这里崩，
     ///      日志最后一行会是「准备执行 JIT 代码」，直接证明执行环节不可用。
     static func logPrivilegeDiagnostics() {
         // ① 代码签名标志
@@ -222,6 +224,88 @@ public final class GatewayBridge: NSObject {
             } else {
                 fileLog("csops 读取失败 rc=\(rc) errno=\(errno)")
             }
+        }
+
+        // ①b jetsam 内存上限
+        //
+        // ── 为什么签名里有 entitlement 还要主动调 ──────────────────
+        // `com.apple.developer.kernel.increased-memory-limit` 和
+        // `com.apple.private.memorystatus` 在 XNU 里只负责**放行鉴权**：
+        // kern_memorystatus.c 的 memorystatus_control() 先查
+        // `kauth_cred_issuser() || IOCurrentTaskHasEntitlement(MEMORYSTATUS_ENTITLEMENT)`，
+        // 过了这一关才去执行命令。也就是说 entitlement 只回答「准不准你动」，
+        // 至于「把上限改成多少」必须自己发一次 syscall —— 不调用，内核就按
+        // 机型默认值（iPad 上大约 2–3 GB）继续判，phys footprint 一冲高就被
+        // jetsam SIGKILL。之前的崩溃现场出现过 `pmap_enter retried due to
+        // resource shortage`，正是内存压力打满的表现。
+        //
+        // ── 单位（踩过一次的坑）──────────────────────────────────
+        // 这条命令全程用 **MiB**：memorystatus_memlimit_properties_t 的字段
+        // 注释写的是 “(in MB)”，task_set_phys_footprint_limit_internal()
+        // 内部再 `new_limit_mb << 20` 转字节。所以这里传 6144 表示 6 GiB，
+        // **不是**字节数 —— 传字节数会得到一个天文数字，等于没设。
+        //
+        // ── 失败不影响启动 ──────────────────────────────────────
+        // 普通侧载 ipa 没有 entitlement，这里必然 EPERM；只记日志，继续跑。
+        typealias MemorystatusFn = @convention(c) (UInt32, Int32, UInt32, UnsafeMutableRawPointer?, Int) -> Int32
+        // MEMORYSTATUS_CMD_SET_JETSAM_TASK_LIMIT = 6（硬上限，超了 SIGKILL）
+        // MEMORYSTATUS_CMD_GET_MEMLIMIT_PROPERTIES = 8
+        let cmdSetTaskLimit: UInt32 = 6
+        let cmdGetMemlimit: UInt32 = 8
+        // 与 XNU 的 memorystatus_memlimit_properties_t 一一对应，共 16 字节
+        struct MemlimitProperties {
+            var active: Int32 = 0
+            var activeAttr: UInt32 = 0
+            var inactive: Int32 = 0
+            var inactiveAttr: UInt32 = 0
+        }
+        if let handle = dlopen(nil, RTLD_NOW),
+           let symbol = dlsym(handle, "memorystatus_control") {
+            let memorystatus = unsafeBitCast(symbol, to: MemorystatusFn.self)
+            let pid = getpid()
+
+            // 读现状（默认值），这样日志里能对比出到底有没有真的抬上去
+            var before = MemlimitProperties()
+            let readRc = withUnsafeMutablePointer(to: &before) { pointer in
+                memorystatus(cmdGetMemlimit, pid, 0,
+                             UnsafeMutableRawPointer(pointer),
+                             MemoryLayout<MemlimitProperties>.size)
+            }
+            if readRc == 0 {
+                fileLog("内存上限（改前）active=\(before.active) MiB inactive=\(before.inactive) MiB")
+            } else {
+                fileLog("内存上限读取失败 rc=\(readRc) errno=\(errno)")
+            }
+
+            // 目标：物理内存的 3/4，按机型自动缩放。
+            // iPad14,6（8 GB）→ 6144 MiB；4 GB 机型 → 3072 MiB。
+            // 不要写固定下限 4096：在 4 GB 机器上那等于整机内存，
+            // 顶到上限时会把 SpringBoard 一起拖进 jetsam 风暴，
+            // 比维持系统默认上限还糟。3/4 本身已经给内核和其他 App
+            // 留了 1/4 的活路，这也是 XNU 自己给前台 App 的量级。
+            let physicalMib = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024))
+            let target = max(512, physicalMib * 3 / 4)
+            let setRc = memorystatus(cmdSetTaskLimit, pid, UInt32(target), nil, 0)
+            if setRc == 0 {
+                fileLog("内存上限已提升到 \(target) MiB（物理内存 \(physicalMib) MiB）")
+            } else {
+                fileLog("内存上限提升失败 rc=\(setRc) errno=\(errno)（目标 \(target) MiB）")
+            }
+
+            // 回读验证：只有这里读到新值才算真的生效
+            var after = MemlimitProperties()
+            let verifyRc = withUnsafeMutablePointer(to: &after) { pointer in
+                memorystatus(cmdGetMemlimit, pid, 0,
+                             UnsafeMutableRawPointer(pointer),
+                             MemoryLayout<MemlimitProperties>.size)
+            }
+            if verifyRc == 0 {
+                fileLog("内存上限（改后）active=\(after.active) MiB inactive=\(after.inactive) MiB")
+            } else {
+                fileLog("内存上限回读失败 rc=\(verifyRc) errno=\(errno)")
+            }
+        } else {
+            fileLog("memorystatus_control 不可用（拿不到符号）")
         }
 
         // ② JIT 写保护支持（Apple Silicon 上 JIT 的配套机制）

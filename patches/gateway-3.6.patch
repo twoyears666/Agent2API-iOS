@@ -285,10 +285,10 @@ index 3775c5e..c7c80bf 100644
      }
  
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-index 1485e99..571abf2 100644
+index 1485e99..95f64ca 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-@@ -10,7 +10,35 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
+@@ -10,7 +10,41 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
  mod private;
  
  static ALLOCATION: AtomicU8 = AtomicU8::new(0);
@@ -302,11 +302,16 @@ index 1485e99..571abf2 100644
 +/// 把 tokio worker 的栈撑爆：
 +///   `thread 'tokio-rt-worker' has overflowed its stack`
 +///   `fatal runtime error: stack overflow, aborting`
-+/// 所以解释器后端给 4 MiB（与 iOS 主线程 1 MiB 无关 —— 这段跑在
++/// 所以解释器后端给 8 MiB（与 iOS 主线程 1 MiB 无关 —— 这段跑在
 +/// wasmtime 自己的 fiber 上，大小由这里决定）。
++///
++/// 从 4 MiB 抬到 8 MiB 的原因：4 MiB 下真实插件（modelscope 那类带大量
++/// JSON 解析的）仍然偶发 `StackOverflow` trap。trap 比崩溃好 —— 至少
++/// 进程活着、日志还在 —— 但功能上是失败的，等于插件不可用。栈是 mmap
++/// 按需提交的，抬大只花地址空间。
 +pub(super) fn max_wasm_stack_bytes() -> usize {
 +    if pulley_target().is_some() {
-+        4 * 1024 * 1024
++        8 * 1024 * 1024
 +    } else {
 +        512 * 1024
 +    }
@@ -317,15 +322,16 @@ index 1485e99..571abf2 100644
 +/// 约束是硬性的：`max_wasm_stack` 不能超过 `async_stack_size`，否则
 +/// `Engine::new` 直接报
 +///   `max_wasm_stack size cannot exceed the async_stack_size`
-+/// 默认 `async_stack_size` 是 2 MiB，而解释器后端要 4 MiB 的 wasm 栈，
-+/// 所以必须一起调大。原生后端不动它（2 MiB 够用，也不多占内存）。
++/// 默认 `async_stack_size` 是 2 MiB，而解释器后端要 8 MiB 的 wasm 栈，
++/// 所以必须一起调大到 16 MiB（留一倍余量给宿主侧的 async 帧）。
++/// 原生后端不动它（2 MiB 够用，也不多占内存）。
 +fn async_stack_bytes() -> Option<usize> {
-+    pulley_target().map(|_| 8 * 1024 * 1024)
++    pulley_target().map(|_| 16 * 1024 * 1024)
 +}
  const MAX_WASM_MEMORY_BYTES: usize = super::manifest::MAX_MEMORY_MIB * 1024 * 1024;
  
  pub(super) fn allocation() -> &'static str {
-@@ -21,12 +49,57 @@ pub(super) fn allocation() -> &'static str {
+@@ -21,12 +55,58 @@ pub(super) fn allocation() -> &'static str {
      }
  }
  
@@ -372,11 +378,12 @@ index 1485e99..571abf2 100644
 +        if let Some(bytes) = async_stack_bytes() {
 +            config.async_stack_size(bytes);
 +        }
-+        // ── iOS 上把「线性内存预留」降到 0 ──────────────────────
-+        // 桌面端预留 256 MiB 虚拟地址空间是有好处的：wasm 内存按需提交，
-+        // ── 与桌面端保持完全一致 ────────────────────────────────
++        // ── 线性内存预留：与桌面端保持完全一致 ──────────────────
++        // 预留只是 `mmap(PROT_NONE)` 圈一段**地址空间**，不提交物理页；
++        // 提交发生在 wasm 内存真正增长时。所以预留值调大不等于启动就吃内存。
++        //
 +        // 这里曾经为 iOS 单独把预留改成 0（当时猜 jetsam），但没有任何证据：
-+        // 桌面端用同样的 256 MiB 预留跑同一个插件完全正常，而 iOS 崩。
++        // 桌面端用同样的预留跑同一个插件完全正常，而 iOS 崩。
 +        // 在排除掉这个差异之前，不该保留这种「只在一个平台不同」的分支 ——
 +        // 它会让「桌面能跑、iOS 崩」这个事实失去参照系。
 +        let reservation = MAX_WASM_MEMORY_BYTES as u64;
@@ -385,7 +392,7 @@ index 1485e99..571abf2 100644
          let mut fallback = config.clone();
          let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
          // Windows 表池会提前提交全部表空间；仅 Linux 使用大型底层池。
-@@ -37,7 +110,7 @@ fn engine() -> Result<Engine, String> {
+@@ -37,7 +117,7 @@ fn engine() -> Result<Engine, String> {
                  .max_memory_size(MAX_WASM_MEMORY_BYTES).max_tables_per_module(2).table_elements(100_000)
                  .max_unused_warm_slots(8).linear_memory_keep_resident(0)
                  .table_keep_resident(0).async_stack_keep_resident(0).decommit_batch_size(1);
@@ -394,7 +401,7 @@ index 1485e99..571abf2 100644
                  .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
          }
          let directory = crate::server::config::config_dir().join("wasm-cache");
-@@ -50,6 +123,11 @@ fn engine() -> Result<Engine, String> {
+@@ -50,6 +130,11 @@ fn engine() -> Result<Engine, String> {
              Ok(cache) => { fallback.cache(Some(cache.clone())); config.cache(Some(cache)); }
              Err(error) => crate::server::logging::log("[Plugin]", &format!("Wasm 编译缓存不可用，本次重新编译：{error}")),
          }
@@ -406,7 +413,7 @@ index 1485e99..571abf2 100644
          match Engine::new(&config) {
              Ok(engine) => {
                  ALLOCATION.store(if pooling { 1 } else { 2 }, Ordering::Release);
-@@ -67,6 +145,11 @@ fn engine() -> Result<Engine, String> {
+@@ -67,6 +152,11 @@ fn engine() -> Result<Engine, String> {
      }).clone()
  }
  
@@ -418,7 +425,7 @@ index 1485e99..571abf2 100644
  fn slots() -> &'static Semaphore {
      static SLOTS: OnceLock<Semaphore> = OnceLock::new();
      SLOTS.get_or_init(|| {
-@@ -96,10 +179,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+@@ -96,10 +186,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
          if !bytes.starts_with(b"\0asm\x01\0\0\0") { return Err("插件入口不是 Wasm 模块".into()); }
          // 摘要与缓存键均来自本次读取的原始模块；缓存不保存实例、账号或宿主权限。
          let digest = format!("{:x}", Sha256::digest(&bytes));
@@ -501,6 +508,40 @@ index fe56e58..98491f4 100644
          state.snapshot = snapshot;
          if let Some(reason) = reason { state.reason = Some(reason); }
      }
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs
+index fbcb568..e75b7c9 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs
+@@ -50,8 +50,27 @@ pub struct Manifest {
+ }
+ 
+ pub const MIN_MEMORY_MIB: usize = 8;
+-pub const DEFAULT_MEMORY_MIB: usize = 128;
+-pub const MAX_MEMORY_MIB: usize = 256;
++pub const DEFAULT_MEMORY_MIB: usize = 256;
++/// 单次调用线性内存的增长上限。
++///
++/// ── 为什么从 256 MiB 抬到 1024 MiB ──────────────────────────
++/// 这个常量同时是三处的输入：
++///   1. 清单校验区间（`MIN_MEMORY_MIB..=MAX_MEMORY_MIB`）；
++///   2. `effective_memory_mib()` 的天花板 —— 会话类调用直接取这个值兜底；
++///   3. `compilation.rs` 的 `MAX_WASM_MEMORY_BYTES`（虚拟地址预留）。
++///
++/// 它限制的是 wasm 线性内存**能长到多大**，不是启动就占这么多：
++/// wasmtime 先 `mmap(PROT_NONE)` 预留地址空间，真正 `mprotect` 提交
++/// 是按需的。所以抬高它对空载内存没有影响，只影响「插件真要用内存时
++/// 会不会撞到 256 MiB 的墙」。
++///
++/// 256 MiB 对带图片/上下文的真实插件太紧：一张 4K 图解码就 30+ MiB，
++/// 加上模型响应缓存很容易顶到上限，表现是 `memory_size` 增长失败 →
++/// `trap_on_grow_failure` 直接 trap，看起来像插件自己崩了。
++///
++/// 真正的物理内存由 `runtime_capacity` 的全局池（默认总内存的一半）兜底，
++/// 这里只是放开单个实例的天花板。
++pub const MAX_MEMORY_MIB: usize = 1024;
+ 
+ fn memory_default() -> usize { DEFAULT_MEMORY_MIB }
+ fn concurrency_default() -> usize { 8 }
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs
 index 4c7a4e3..22cabc7 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs

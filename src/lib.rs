@@ -185,8 +185,13 @@ pub unsafe extern "C" fn agent2api_ios_start(
     // 在启动线程装过，Tokio worker 没有。于是处理器在耗尽的栈上二次 fault，
     // 系统直接 SIGKILL：进程消失、日志戛然而止、连 [crash] 行都没有。
     // 这正是排查了十几轮才定位到的形态。
+    //
+    // 抬到 16 MiB：pulley 解释器把 wasm 栈上限设成 4 MiB，wasmtime 的
+    // async fiber 又要 8 MiB，宿主侧的 async 帧还要叠在上面。8 MiB 时
+    // 余量只剩薄薄一层，调用链再深一点就又会踩线。栈是 mmap 出来的、
+    // 按需提交，调大只花地址空间，不占物理内存。
     let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .thread_stack_size(8 * 1024 * 1024)
+        .thread_stack_size(16 * 1024 * 1024)
         .enable_all()
         .build()
     {
