@@ -34,6 +34,32 @@ use std::time::Instant;
 
 use agent2api_server::server::{self, logging, ServerState};
 
+/// 给**当前线程**装一条备用信号栈。
+///
+/// ── 为什么必须逐线程装 ────────────────────────────────────────
+/// `sigaltstack` 是**线程属性**，不是进程属性。外壳（`GatewayBridge.swift`
+/// 的 `installCrashHandler`）只在启动线程上装过一次，而 tokio 的 worker 是
+/// 运行时自己起的，拿不到那条备用栈 —— 于是崩在 worker 上时 `SA_ONSTACK`
+/// 形同虚设：处理器跑在已经耗尽的栈上二次 fault，系统只能直接收场，
+/// 日志里连 `[crash]` 都不会出现。这正是「日志戛然而止」的形态之一。
+///
+/// `sigaction` 本身是进程级的，所以处理器早就装好了；缺的只是这条栈。
+fn install_thread_alt_stack() {
+    // 64 KiB 够跑一个只做 `write(2)` 的处理器。用 `Box::leak` 让它活到进程
+    // 结束：内核会一直握着这个指针，提前释放等于给信号处理器埋雷。
+    const SIZE: usize = 64 * 1024;
+    let stack = Box::leak(vec![0u8; SIZE].into_boxed_slice());
+    let description = libc::stack_t {
+        ss_sp: stack.as_mut_ptr().cast(),
+        ss_size: SIZE,
+        ss_flags: 0,
+    };
+    // SAFETY: stack 已 leak，指针在进程剩余生命周期内始终有效。
+    unsafe {
+        libc::sigaltstack(&description, std::ptr::null_mut());
+    }
+}
+
 /// 已启动的宿主。留着 `state` 是因为网关的各种句柄挂在它身上，drop 即停服。
 struct Booted {
     #[allow(dead_code)]
@@ -192,6 +218,7 @@ pub unsafe extern "C" fn agent2api_ios_start(
     // 按需提交，调大只花地址空间，不占物理内存。
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .thread_stack_size(16 * 1024 * 1024)
+        .on_thread_start(install_thread_alt_stack)
         .enable_all()
         .build()
     {

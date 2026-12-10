@@ -285,7 +285,7 @@ index 3775c5e..c7c80bf 100644
      }
  
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-index 1485e99..95f64ca 100644
+index 1485e99..b1111ce 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 @@ -10,7 +10,41 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
@@ -331,7 +331,7 @@ index 1485e99..95f64ca 100644
  const MAX_WASM_MEMORY_BYTES: usize = super::manifest::MAX_MEMORY_MIB * 1024 * 1024;
  
  pub(super) fn allocation() -> &'static str {
-@@ -21,12 +55,58 @@ pub(super) fn allocation() -> &'static str {
+@@ -21,12 +55,91 @@ pub(super) fn allocation() -> &'static str {
      }
  }
  
@@ -378,6 +378,39 @@ index 1485e99..95f64ca 100644
 +        if let Some(bytes) = async_stack_bytes() {
 +            config.async_stack_size(bytes);
 +        }
++        // ── 关闭「基于信号的 trap」：iOS 上它会让进程直接消失 ──────
++        // wasmtime 默认（`cfg!(has_native_signals)` 为真时）用信号或 Mach
++        // 异常端口来捕获 wasm 里的 trap（非法指令、越界、除零……），再翻译
++        // 回 Rust 的 `Err`。在 iOS 上这条路径是坏的：
++        //
++        //   · `Engine::new` 会给任务注册一个 Mach 异常端口，并起一条
++        //     `wasmtime::runtime::vm::sys::unix::machports::handler_thread`；
++        //   · trap 发生时内核把异常**先**投给那条线程，不再走 BSD 信号 ——
++        //     于是我们自己的 `sigaction` 处理器一次都跑不到；
++        //   · 结果就是插件一调用，App 立刻以 SIGILL 死掉，日志停在最后一行，
++        //     连 `[crash]` 都没有，崩溃报告里 `exception.codes` 还是 `0,0`。
++        //
++        // 证据就是崩溃报告里抓到的那条线程栈：
++        //   machports::handler_thread → thread_get_state（正在读故障线程寄存器）
++        //
++        // 关掉之后 trap 由生成代码里的显式检查触发，直接返回 `Err`：既不注册
++        // 异常端口，也不起那条线程，插件出错时给错误信息而不是杀掉整个 App。
++        //
++        // 代价两条，都是这条路径的固有约束：
++        //   1. 边界检查从「靠缺页」变成显式比较，略慢；
++        //   2. wasmtime 强制要求同时关掉 spectre 边界检查缓解 —— 那套缓解本身
++        //      就依赖「从空地址加载触发缺页」，和信号 trap 绑死。我们的 wasm
++        //      插件是用户自己装的，不是网页内容，这个取舍可以接受。
++        let signals_based_traps = !cfg!(target_os = "ios");
++        if !signals_based_traps {
++            // SAFETY: 这两项只改变边界检查的代码生成方式，不动内存模型；
++            // wasmtime 在关闭信号 trap 时会强制校验它们为 false，不设就直接失败。
++            unsafe {
++                config.cranelift_flag_set("enable_heap_access_spectre_mitigation", "false");
++                config.cranelift_flag_set("enable_table_access_spectre_mitigation", "false");
++            }
++        }
++        config.signals_based_traps(signals_based_traps);
 +        // ── 线性内存预留：与桌面端保持完全一致 ──────────────────
 +        // 预留只是 `mmap(PROT_NONE)` 圈一段**地址空间**，不提交物理页；
 +        // 提交发生在 wasm 内存真正增长时。所以预留值调大不等于启动就吃内存。
@@ -392,7 +425,7 @@ index 1485e99..95f64ca 100644
          let mut fallback = config.clone();
          let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
          // Windows 表池会提前提交全部表空间；仅 Linux 使用大型底层池。
-@@ -37,7 +117,7 @@ fn engine() -> Result<Engine, String> {
+@@ -37,7 +150,7 @@ fn engine() -> Result<Engine, String> {
                  .max_memory_size(MAX_WASM_MEMORY_BYTES).max_tables_per_module(2).table_elements(100_000)
                  .max_unused_warm_slots(8).linear_memory_keep_resident(0)
                  .table_keep_resident(0).async_stack_keep_resident(0).decommit_batch_size(1);
@@ -401,19 +434,20 @@ index 1485e99..95f64ca 100644
                  .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
          }
          let directory = crate::server::config::config_dir().join("wasm-cache");
-@@ -50,6 +130,11 @@ fn engine() -> Result<Engine, String> {
+@@ -50,6 +163,12 @@ fn engine() -> Result<Engine, String> {
              Ok(cache) => { fallback.cache(Some(cache.clone())); config.cache(Some(cache)); }
              Err(error) => crate::server::logging::log("[Plugin]", &format!("Wasm 编译缓存不可用，本次重新编译：{error}")),
          }
 +        crate::server::logging::log(
 +            "[Plugin]",
-+            &format!("Wasm 引擎参数：内存预留={reservation} 字节，栈上限={} 字节，策略={}",
-+                max_wasm_stack_bytes(), strategy_label()),
++            &format!("Wasm 引擎参数：内存预留={reservation} 字节，栈上限={} 字节，策略={}，信号 trap={}",
++                max_wasm_stack_bytes(), strategy_label(),
++                if signals_based_traps { "开" } else { "关（显式边界检查）" }),
 +        );
          match Engine::new(&config) {
              Ok(engine) => {
                  ALLOCATION.store(if pooling { 1 } else { 2 }, Ordering::Release);
-@@ -67,6 +152,11 @@ fn engine() -> Result<Engine, String> {
+@@ -67,6 +186,11 @@ fn engine() -> Result<Engine, String> {
      }).clone()
  }
  
@@ -425,7 +459,7 @@ index 1485e99..95f64ca 100644
  fn slots() -> &'static Semaphore {
      static SLOTS: OnceLock<Semaphore> = OnceLock::new();
      SLOTS.get_or_init(|| {
-@@ -96,10 +186,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+@@ -96,10 +220,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
          if !bytes.starts_with(b"\0asm\x01\0\0\0") { return Err("插件入口不是 Wasm 模块".into()); }
          // 摘要与缓存键均来自本次读取的原始模块；缓存不保存实例、账号或宿主权限。
          let digest = format!("{:x}", Sha256::digest(&bytes));

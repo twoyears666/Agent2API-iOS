@@ -285,11 +285,23 @@ public final class GatewayBridge: NSObject {
             // 留了 1/4 的活路，这也是 XNU 自己给前台 App 的量级。
             let physicalMib = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024))
             let target = max(512, physicalMib * 3 / 4)
-            let setRc = memorystatus(cmdSetTaskLimit, pid, UInt32(target), nil, 0)
-            if setRc == 0 {
-                fileLog("内存上限已提升到 \(target) MiB（物理内存 \(physicalMib) MiB）")
+
+            // ── 只升不降 ────────────────────────────────────────────
+            // 这条命令是**覆盖**语义，不是「取较大值」。实测踩过：
+            // 改前读到的 active 已经是 8192 MiB（`increased-memory-limit`
+            // 那组 entitlement 已经把上限顶上去了），而我们按 3/4 算出
+            // 5631 MiB 直接写进去 —— 回读确认 8192 → 5631，
+            // 等于我们亲手把天花板**砍低了 2561 MiB**，然后才去装插件。
+            // 所以先比一下，只有当目标确实更高时才发这条命令。
+            if readRc == 0, before.active > 0, Int(before.active) >= target {
+                fileLog("内存上限保持不变：当前 \(before.active) MiB 已不低于目标 \(target) MiB（物理内存 \(physicalMib) MiB）")
             } else {
-                fileLog("内存上限提升失败 rc=\(setRc) errno=\(errno)（目标 \(target) MiB）")
+                let setRc = memorystatus(cmdSetTaskLimit, pid, UInt32(target), nil, 0)
+                if setRc == 0 {
+                    fileLog("内存上限已提升到 \(target) MiB（物理内存 \(physicalMib) MiB）")
+                } else {
+                    fileLog("内存上限提升失败 rc=\(setRc) errno=\(errno)（目标 \(target) MiB）")
+                }
             }
 
             // 回读验证：只有这里读到新值才算真的生效

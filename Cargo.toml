@@ -31,3 +31,6 @@ crate-type = ["staticlib", "rlib"]
 agent2api-server = { path = "../gateway-3.6/desktop-tauri/src-tauri/server" }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"] }
+# `sigaltstack` 只有 libc 暴露；std 没有这个接口。libc 本来就在依赖图里
+# （tokio 的 unix 实现依赖它），加成直接依赖不会引入新的下载。
+libc = "0.2"
