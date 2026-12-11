@@ -285,10 +285,10 @@ index 3775c5e..c7c80bf 100644
      }
  
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-index 1485e99..b1111ce 100644
+index 1485e99..9062647 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-@@ -10,7 +10,41 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
+@@ -10,7 +10,50 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
  mod private;
  
  static ALLOCATION: AtomicU8 = AtomicU8::new(0);
@@ -310,11 +310,11 @@ index 1485e99..b1111ce 100644
 +/// 进程活着、日志还在 —— 但功能上是失败的，等于插件不可用。栈是 mmap
 +/// 按需提交的，抬大只花地址空间。
 +pub(super) fn max_wasm_stack_bytes() -> usize {
-+    if pulley_target().is_some() {
-+        8 * 1024 * 1024
-+    } else {
-+        512 * 1024
-+    }
++    // 统一 8 MiB。cranelift 分支以前留 512 KiB，是因为桌面端没出过事；
++    // 但 iOS 上真实插件（workbuddy-intl 加载能力位那一步）的 async 帧
++    // 深到把 wasmtime 的 fiber 栈顶穿，SIGBUS 的结论就是这么来的。
++    // 栈是 mmap 按需提交，抬大只花地址空间，不占物理内存。
++    8 * 1024 * 1024
 +}
 +
 +/// wasmtime 的 async fiber 栈大小。
@@ -322,16 +322,25 @@ index 1485e99..b1111ce 100644
 +/// 约束是硬性的：`max_wasm_stack` 不能超过 `async_stack_size`，否则
 +/// `Engine::new` 直接报
 +///   `max_wasm_stack size cannot exceed the async_stack_size`
-+/// 默认 `async_stack_size` 是 2 MiB，而解释器后端要 8 MiB 的 wasm 栈，
-+/// 所以必须一起调大到 16 MiB（留一倍余量给宿主侧的 async 帧）。
-+/// 原生后端不动它（2 MiB 够用，也不多占内存）。
++///
++/// 默认 `async_stack_size` 只有 **2 MiB**。以前这里只在 pulley 分支设成
++/// 16 MiB，cranelift 分支没设 —— 结果 iOS 上跑的就是 cranelift，每次
++/// wasm 调用都在 wasmtime 自己分配的 2 MiB fiber 栈上执行，而宿主侧的
++/// async 调用链（`call_with_cancel` 里十层嵌套的 scope future）深得多，
++/// SP 一路顶到 fiber 栈的 guard page，SIGBUS / KERN_PROTECTION_FAILURE。
++///
++/// 崩溃证据：故障地址 == SP，且 fp 比 sp 高 5.3 MiB（x29 是切栈前 Tokio
++/// 栈的残留 —— Rust 默认不用 x29 做帧指针），真正的 sp 落在 2 MiB fiber 栈上。
++///
++/// 16 MiB 给 wasm 8 MiB + 宿主 async 帧 8 MiB，两种后端一致 —— 不再有
++/// 「只在一个平台不同」的分支，桌面/iOS 可以对照。
 +fn async_stack_bytes() -> Option<usize> {
-+    pulley_target().map(|_| 16 * 1024 * 1024)
++    Some(16 * 1024 * 1024)
 +}
  const MAX_WASM_MEMORY_BYTES: usize = super::manifest::MAX_MEMORY_MIB * 1024 * 1024;
  
  pub(super) fn allocation() -> &'static str {
-@@ -21,12 +55,91 @@ pub(super) fn allocation() -> &'static str {
+@@ -21,12 +64,91 @@ pub(super) fn allocation() -> &'static str {
      }
  }
  
@@ -425,7 +434,7 @@ index 1485e99..b1111ce 100644
          let mut fallback = config.clone();
          let pooling = cfg!(all(target_pointer_width = "64", target_os = "linux"));
          // Windows 表池会提前提交全部表空间；仅 Linux 使用大型底层池。
-@@ -37,7 +150,7 @@ fn engine() -> Result<Engine, String> {
+@@ -37,7 +159,7 @@ fn engine() -> Result<Engine, String> {
                  .max_memory_size(MAX_WASM_MEMORY_BYTES).max_tables_per_module(2).table_elements(100_000)
                  .max_unused_warm_slots(8).linear_memory_keep_resident(0)
                  .table_keep_resident(0).async_stack_keep_resident(0).decommit_batch_size(1);
@@ -434,20 +443,22 @@ index 1485e99..b1111ce 100644
                  .allocation_strategy(InstanceAllocationStrategy::Pooling(pool));
          }
          let directory = crate::server::config::config_dir().join("wasm-cache");
-@@ -50,6 +163,12 @@ fn engine() -> Result<Engine, String> {
+@@ -50,6 +172,14 @@ fn engine() -> Result<Engine, String> {
              Ok(cache) => { fallback.cache(Some(cache.clone())); config.cache(Some(cache)); }
              Err(error) => crate::server::logging::log("[Plugin]", &format!("Wasm 编译缓存不可用，本次重新编译：{error}")),
          }
 +        crate::server::logging::log(
 +            "[Plugin]",
-+            &format!("Wasm 引擎参数：内存预留={reservation} 字节，栈上限={} 字节，策略={}，信号 trap={}",
-+                max_wasm_stack_bytes(), strategy_label(),
++            &format!("Wasm 引擎参数：内存预留={reservation} 字节，wasm 栈={} 字节，fiber 栈={} 字节，策略={}，信号 trap={}",
++                max_wasm_stack_bytes(),
++                async_stack_bytes().map(|b| b.to_string()).unwrap_or_else(|| "默认 2 MiB".into()),
++                strategy_label(),
 +                if signals_based_traps { "开" } else { "关（显式边界检查）" }),
 +        );
          match Engine::new(&config) {
              Ok(engine) => {
                  ALLOCATION.store(if pooling { 1 } else { 2 }, Ordering::Release);
-@@ -67,6 +186,11 @@ fn engine() -> Result<Engine, String> {
+@@ -67,6 +197,11 @@ fn engine() -> Result<Engine, String> {
      }).clone()
  }
  
@@ -459,7 +470,7 @@ index 1485e99..b1111ce 100644
  fn slots() -> &'static Semaphore {
      static SLOTS: OnceLock<Semaphore> = OnceLock::new();
      SLOTS.get_or_init(|| {
-@@ -96,10 +220,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
+@@ -96,10 +231,68 @@ pub(super) async fn load(path: PathBuf, cancel: &CancellationToken) -> Result<(M
          if !bytes.starts_with(b"\0asm\x01\0\0\0") { return Err("插件入口不是 Wasm 模块".into()); }
          // 摘要与缓存键均来自本次读取的原始模块；缓存不保存实例、账号或宿主权限。
          let digest = format!("{:x}", Sha256::digest(&bytes));
