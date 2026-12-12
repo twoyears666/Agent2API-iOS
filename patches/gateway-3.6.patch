@@ -982,17 +982,18 @@ index 4e4ea90..fe605dd 100644
 +    })
 +}
 diff --git a/desktop-tauri/src-tauri/server/src/server/logging.rs b/desktop-tauri/src-tauri/server/src/server/logging.rs
-index ac28cbd..566b185 100644
+index ac28cbd..9340dac 100644
 --- a/desktop-tauri/src-tauri/server/src/server/logging.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/logging.rs
-@@ -22,12 +22,92 @@ use std::time::{SystemTime, UNIX_EPOCH};
+@@ -22,12 +22,94 @@ use std::time::{SystemTime, UNIX_EPOCH};
  use chrono::{TimeZone, Utc};
  use serde_json::Value;
  
 +use std::sync::atomic::{AtomicU64, Ordering};
 +
  use crate::server::db::Db;
- use crate::server::logs_store::{category_for_tag, LogEntry, LogStore, NewEntry};
+-use crate::server::logs_store::{category_for_tag, LogEntry, LogStore, NewEntry};
++use crate::server::logs_store::{category_for_tag, LogStore, NewEntry};
  
  /// 进程内唯一的日志库实例。启动时由 `init_store` 装入。
  static STORE: OnceLock<LogStore> = OnceLock::new();
@@ -1020,6 +1021,8 @@ index ac28cbd..566b185 100644
 +    level: String,
 +    category: String,
 +    message: String,
++    /// 结构化事件（429 切换这类）带的附加字段，普通日志为 None
++    data: Option<Value>,
 +}
 +
 +/// 队列容量：够吸收一次恢复期间的日志洪峰，又不至于堆爆内存。
@@ -1049,7 +1052,7 @@ index ac28cbd..566b185 100644
 +                        level: &entry.level,
 +                        category: &entry.category,
 +                        message: &entry.message,
-+                        data: None,
++                        data: entry.data.as_ref(),
 +                        ts: None,
 +                    });
 +                }
@@ -1078,7 +1081,7 @@ index ac28cbd..566b185 100644
  /// 是否需要把 debug 级别也上报入库（对应 Node 版 `opts.verbose`）
  static VERBOSE: OnceLock<bool> = OnceLock::new();
  
-@@ -95,6 +175,8 @@ pub fn init_store(db: Option<Db>, verbose: bool) -> bool {
+@@ -95,6 +177,8 @@ pub fn init_store(db: Option<Db>, verbose: bool) -> bool {
      });
      store.prune();
      let _ = STORE.set(store);
@@ -1087,7 +1090,7 @@ index ac28cbd..566b185 100644
      true
  }
  
-@@ -228,22 +310,51 @@ pub fn console_line(tag: &str, text: &str) {
+@@ -228,22 +312,63 @@ pub fn console_line(tag: &str, text: &str) {
  /// 空文案直接跳过（只打控制台）。级别由 infer_level 推断。
  pub fn log(tag: &str, text: &str) {
      console_line(tag, text);
@@ -1129,11 +1132,22 @@ index ac28cbd..566b185 100644
 +/// `block_in_place` 或等锁就可能把整个运行时拖停（见 `LOG_QUEUE` 的说明）。
 +/// 队列满时直接丢弃并计数：日志可以少几条，网关不能停。
 +fn enqueue_log(level: &str, category: &str, message: String) {
++    enqueue_entry(level, category, message, None);
++}
++
++/// 带结构化字段的入队（`log_event` 用）。
++fn enqueue_entry(level: &str, category: &str, message: String, data: Option<Value>) {
 +    let Some(queue) = LOG_QUEUE.get() else {
 +        // 写线程没起来（非服务形态 / 起线程失败）：退回同步写一次。
 +        // 这条路径只在启动早期或极端情况下走，不在热路径上。
 +        if let Some(store) = store() {
-+            store.append(NewEntry { level, category, message: &message, data: None, ts: None });
++            store.append(NewEntry {
++                level,
++                category,
++                message: &message,
++                data: data.as_ref(),
++                ts: None,
++            });
 +        }
 +        return;
 +    };
@@ -1141,6 +1155,7 @@ index ac28cbd..566b185 100644
 +        level: level.to_string(),
 +        category: category.to_string(),
 +        message,
++        data,
 +    };
 +    if queue.try_send(item).is_err() {
 +        LOG_DROPPED.fetch_add(1, Ordering::Relaxed);
@@ -1148,7 +1163,7 @@ index ac28cbd..566b185 100644
  }
  
  /// 显式指定级别的日志，其余行为与 `log()` 完全一致。
-@@ -261,17 +372,13 @@ pub fn log_with_level(tag: &str, text: &str, level: &str) {
+@@ -261,17 +386,13 @@ pub fn log_with_level(tag: &str, text: &str, level: &str) {
      if trimmed.is_empty() {
          return;
      }
@@ -1171,3 +1186,56 @@ index ac28cbd..566b185 100644
  }
  
  /// 调试日志：只有开关打开时才入库（对应 Node 版 verbose()）。
+@@ -285,17 +406,11 @@ pub fn verbose(tag: &str, text: &str) {
+     if trimmed.is_empty() {
+         return;
+     }
+-    let Some(store) = store() else {
++    if STORE.get().is_none() {
+         return;
+-    };
++    }
+     let message = format!("{tag} {trimmed}");
+-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
+-        level: "debug",
+-        category: category_of(tag),
+-        message: &message,
+-        data: None,
+-        ts: None,
+-    }));
++    enqueue_log("debug", category_of(tag), message);
+ }
+ 
+ /// 结构化事件上报（对应 Node 版 logEvent）。
+@@ -305,23 +420,16 @@ pub fn verbose(tag: &str, text: &str) {
+ ///
+ /// `message` 为空时返回 None 且不落库。控制台不重复打印 —— 这类事件
+ /// 调用方通常已经用 `log()` 打过一行可读文案了。
+-pub fn log_event(
+-    level: &str,
+-    category: &str,
+-    message: &str,
+-    data: Option<Value>,
+-) -> Option<LogEntry> {
++pub fn log_event(level: &str, category: &str, message: &str, data: Option<Value>) {
+     if matches!(level, "debug" | "verbose" | "trace") && !is_verbose() {
+-        return None;
++        return;
+     }
+-    let store = store()?;
+-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
+-        level,
+-        category,
+-        message,
+-        data: data.as_ref(),
+-        ts: None,
+-    }))
++    if STORE.get().is_none() {
++        return;
++    }
++    // 入队后无法同步拿回写好的 LogEntry；全部 15 个调用点都把它当语句用，
++    // 所以返回类型从 Option<LogEntry> 收成 ()，语义上「已受理」而非「已落库」。
++    enqueue_entry(level, category, message.to_string(), data);
+ }
+ 
+ /// 供路由层读取日志库（查询/统计/清空）。未初始化时返回 None，

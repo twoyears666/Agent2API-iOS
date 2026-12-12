@@ -417,7 +417,7 @@ public final class GatewayBridge: NSObject {
     ///
     /// 用 `FileHandle` 追加而不是 `write(to:)`：后者会整份覆盖，
     /// 而 Rust 那边正在往同一个文件里写。
-    private static func fileLog(_ message: String) {
+    static func fileLog(_ message: String) {
         NSLog("[Gateway] \(message)")
         let url = logURL()
         let formatter = ISO8601DateFormatter()
@@ -542,6 +542,9 @@ public final class GatewayBridge: NSObject {
                 port = candidate
                 lastError = nil
                 Self.fileLog("✅ 网关已启动 127.0.0.1:\(candidate)")
+                // 网关起来了才开后台保活：它靠「正在播放音频」把进程钉在后台，
+                // 没有网关可保活时开着只是白耗电。
+                BackgroundKeeper.shared.start()
                 return true
             }
 

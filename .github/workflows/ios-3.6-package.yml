@@ -100,6 +100,7 @@ jobs:
           cp repo/app/agent2api_ios.h "$APP/"
           cp repo/app/App-Bridging-Header.h "$APP/"
           cp repo/app/GatewaySettingsPlugin.swift "$APP/"
+          cp repo/app/BackgroundKeeper.swift "$APP/"
           # 3.6 的控制器同样是**代码**建的，不是 Storyboard
           SD="$APP/SceneDelegate.swift"
           sed -i '' 's/rootViewController = AppBridgeViewController()/rootViewController = GatewayViewController()/' "$SD"
@@ -108,6 +109,15 @@ jobs:
           PLIST="$APP/Info.plist"
           /usr/libexec/PlistBuddy -c "Add :UIFileSharingEnabled bool true" "$PLIST" || /usr/libexec/PlistBuddy -c "Set :UIFileSharingEnabled true" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :LSSupportsOpeningDocumentsInPlace bool true" "$PLIST" || /usr/libexec/PlistBuddy -c "Set :LSSupportsOpeningDocumentsInPlace true" "$PLIST"
+          # ── 音频后台模式：让网关在后台常驻 ──────────────────────
+          # 网关是进程内的本地 HTTP 服务，App 一被挂起它就没了（端口直接
+          # ECONNREFUSED）。TrollStore 的 entitlement 拦不住挂起 —— 挂起由
+          # SpringBoard / RunningBoard 按 UIBackgroundModes 与 App 实际状态
+          # 决定，跟沙盒无关。所以声明 audio 模式并在运行时持续播放静音音频，
+          # 系统就认为「这个 App 在放音乐」，不会挂起它。
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string audio" "$PLIST" 2>/dev/null || true
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes" "$PLIST"
 
       - name: 接进 Xcode 工程
         working-directory: ${{ github.workspace }}
