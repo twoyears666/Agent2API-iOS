@@ -176,7 +176,7 @@ index ed988e9..bce7ee8 100644
              .map(serde_json::to_value).transpose().map_err(|error| error.to_string())?
              .unwrap_or(Value::Null);
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
-index 3775c5e..c7c80bf 100644
+index 3775c5e..bd99966 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/rpc.rs
 @@ -256,10 +256,26 @@ impl RpcAdapter {
@@ -225,7 +225,7 @@ index 3775c5e..c7c80bf 100644
          self.call_with_cancel(method, params, timeout, None).await
      }
  
-@@ -337,16 +355,32 @@ impl RpcAdapter {
+@@ -337,16 +355,33 @@ impl RpcAdapter {
          cancel: Option<tokio_util::sync::CancellationToken>,
      ) -> Result<Value, GatewayError> {
          // 每次调用都先 ensure：崩溃之后第一次调用会重新拉起子进程。
@@ -250,7 +250,8 @@ index 3775c5e..c7c80bf 100644
 +        // 记录）。沙箱下尝试拉起子进程正是这种「不可捕获、无日志」的死法。
 +        if execution.host.options.wasm.is_some() {
 +            crate::server::logging::log("[Plugin]", &format!(
-+                "RPC 诊断 [{}] {method} 阶段：wasm 宿主跳过 ensure（无子进程）", self.id));
++                "RPC 诊断 [{}] {method} 阶段：wasm 宿主跳过 ensure（无子进程） {}", self.id,
++                super::wasm::stack_probe()));
 +        } else {
 +            execution.host
 +                .ensure()
@@ -265,7 +266,7 @@ index 3775c5e..c7c80bf 100644
          let host = execution.host.clone();
          let method = method.to_string();
          let provider = self.id;
-@@ -434,15 +468,18 @@ impl RpcAdapter {
+@@ -434,15 +469,18 @@ impl RpcAdapter {
      }
  
      fn base(&self) -> serde_json::Map<String, Value> {
@@ -285,7 +286,7 @@ index 3775c5e..c7c80bf 100644
      }
  
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
-index 1485e99..9062647 100644
+index 1485e99..cd86155 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/compilation.rs
 @@ -10,7 +10,50 @@ use wasmtime::{Cache, CacheConfig, Config, Engine, InstanceAllocationStrategy, M
@@ -335,7 +336,7 @@ index 1485e99..9062647 100644
 +/// 16 MiB 给 wasm 8 MiB + 宿主 async 帧 8 MiB，两种后端一致 —— 不再有
 +/// 「只在一个平台不同」的分支，桌面/iOS 可以对照。
 +fn async_stack_bytes() -> Option<usize> {
-+    Some(16 * 1024 * 1024)
++    Some(32 * 1024 * 1024)
 +}
  const MAX_WASM_MEMORY_BYTES: usize = super::manifest::MAX_MEMORY_MIB * 1024 * 1024;
  
@@ -553,6 +554,18 @@ index fe56e58..98491f4 100644
          state.snapshot = snapshot;
          if let Some(reason) = reason { state.reason = Some(reason); }
      }
+diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/host.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/host.rs
+index a4f584a..40a686b 100644
+--- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/host.rs
++++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/host.rs
+@@ -262,6 +262,7 @@ impl Host {
+     async fn call_wasm_inner(&self, method: &str, mut params: Value, timeout: Duration,
+         sms: Option<&crate::server::core::login::sms::Call>,
+         cancel: Option<&tokio_util::sync::CancellationToken>) -> Result<Value, proto::WireError> {
++        crate::server::logging::log("[Plugin]", &format!("Wasm 诊断 进入 call_wasm_inner [{method}] {}", super::runtime::stack_probe()));
+         if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+             return Err(proto::WireError::with_code(
+                 if method.starts_with("login.") { "登录已取消" } else { "Wasm 调用已取消" },
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs
 index fbcb568..e75b7c9 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/manifest.rs
@@ -588,10 +601,19 @@ index fbcb568..e75b7c9 100644
  fn memory_default() -> usize { DEFAULT_MEMORY_MIB }
  fn concurrency_default() -> usize { 8 }
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs
-index 4c7a4e3..22cabc7 100644
+index 4c7a4e3..dd0ea08 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/mod.rs
-@@ -96,7 +96,7 @@ pub(crate) fn allocation() -> &'static str { compilation::allocation() }
+@@ -50,6 +50,8 @@ mod public_view;
+ mod resource_fetch;
+ mod resources;
+ mod runtime;
++// 栈探针给上层（rpc.rs 的 RPC 阶段日志）复用，避免把整个 runtime 模块开成 pub。
++pub(crate) use self::runtime::stack_probe;
+ mod runtime_info;
+ mod services;
+ mod state;
+@@ -96,7 +98,7 @@ pub(crate) fn allocation() -> &'static str { compilation::allocation() }
  pub(crate) fn contract() -> serde_json::Value {
      serde_json::json!({ "abi": manifest::ABI, "capabilities": manifest::CAPABILITIES,
          "limits": { "messageBytes": MAX_MESSAGE, "streamChunkBytes": 64 * 1024, "resourceBytes": 96 * 1024 * 1024,
@@ -616,10 +638,10 @@ index c8496c0..c910e5e 100644
          #[cfg(windows)] {
              roots.extend(registry(name));
 diff --git a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
-index a5a190c..affb942 100644
+index a5a190c..6d08471 100644
 --- a/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/core/plugin_host/wasm/runtime.rs
-@@ -75,6 +75,23 @@ enum InvocationContext {
+@@ -75,11 +75,70 @@ enum InvocationContext {
      DoubaoRewards(Arc<super::doubao_rewards::Call>),
  }
  
@@ -643,7 +665,63 @@ index a5a190c..affb942 100644
  fn memory(caller: &mut Caller<'_, State>) -> wasmtime::Result<Memory> {
      caller.get_export("memory").and_then(|export| export.into_memory())
          .ok_or_else(|| wasmtime::Error::msg("Wasm 缺少内存导出"))
-@@ -151,7 +168,22 @@ impl Runtime {
+ }
+ 
++/// 探测「当前站在哪根栈上、还剩多少」。
++///
++/// ── 为什么需要 ──────────────────────────────────────────────
++/// 崩溃现场的特征是 `si_addr == sp`：栈指针**本身**落在 PROT_NONE 的保护页
++/// 上。但只看崩溃报告分不清那是 pthread 线程栈还是 wasmtime 的 fiber 栈 ——
++/// 两者都是匿名 mmap，报告里查不到范围。更麻烦的是 Rust 默认不维护 x29
++/// 帧指针，报告里的 `fp` 只是普通寄存器，拿它算「用了多少栈」会算错。
++///
++/// 所以在几个关键位置各记一次 sp 与线程栈边界：
++///   · 两处 sp 相减 = 这一段吃掉了多少栈；
++///   · sp 和 `[base-size, base)` 一比 = 到底在不在 pthread 栈上。
++///
++/// 宿主函数 `agent2api::call` 是**在 fiber 上**被 wasm 回调的，所以它那一行
++/// 的 sp 直接给出 fiber 的实际位置。
++pub(crate) fn stack_probe() -> String {
++    // 取局部变量地址，编译器没法优化掉（地址被用了）。
++    let marker = 0u8;
++    let sp = &marker as *const u8 as usize;
++    #[cfg(target_os = "ios")]
++    {
++        // SAFETY: 两个函数只读当前线程的栈元数据，无副作用。
++        let (base, size) = unsafe {
++            let thread = libc::pthread_self();
++            (
++                libc::pthread_get_stackaddr_np(thread) as usize,
++                libc::pthread_get_stacksize_np(thread),
++            )
++        };
++        let low = base.saturating_sub(size);
++        if sp >= low && sp <= base {
++            format!("sp=0x{sp:x} 线程栈=[0x{low:x},0x{base:x}) 共{}KiB 已用{}KiB",
++                size / 1024, (base - sp) / 1024)
++        } else {
++            format!("sp=0x{sp:x} 不在线程栈=[0x{low:x},0x{base:x}) 上（wasm fiber 栈）")
++        }
++    }
++    #[cfg(not(target_os = "ios"))]
++    {
++        format!("sp=0x{sp:x}")
++    }
++}
++
+ fn read(caller: &mut Caller<'_, State>, pointer: i32, length: i32) -> wasmtime::Result<Vec<u8>> {
+     if pointer < 0 || length < 0 || length as usize > caller.data().context.message_limit() {
+         return Err(wasmtime::Error::msg("Wasm 消息长度无效"));
+@@ -103,6 +162,8 @@ impl Runtime {
+         let mut linker: Linker<State> = Linker::new(engine);
+         linker.func_wrap_async("agent2api", "call", |mut caller: Caller<'_, State>, (ptr, len): (i32, i32)| {
+             let received = tokio::time::Instant::now();
++            // 这一行是 fiber 上的真实位置：wasm 回调宿主函数时仍在 fiber 栈上。
++            crate::server::logging::log("[Plugin]", &format!("Wasm 诊断 宿主函数 call 入口 {}", super::runtime::stack_probe()));
+             Box::new(async move {
+                 let allocation = crate::server::core::runtime_capacity::Allocation::new(
+                     (len.max(0) as usize).saturating_mul(4))
+@@ -151,7 +212,22 @@ impl Runtime {
              caller.data().reply_memory.shrink(length);
              Ok(length as i32)
          }).map_err(|error| error.to_string())?;
@@ -667,19 +745,20 @@ index a5a190c..affb942 100644
          Ok(Arc::new(Self { shared, module, module_digest, pre }))
      }
  
-@@ -241,6 +273,11 @@ impl Runtime {
+@@ -241,6 +317,12 @@ impl Runtime {
      async fn invoke_inner(&self, method: &str, params: Value, timeout: Duration, sink: Option<Sink>,
          external_cancel: Option<tokio_util::sync::CancellationToken>,
          entry: InvocationContext) -> Result<Value, proto::WireError> {
 +        // 所有调用（普通 / 领取 / 签到 / 校验 / 托管 / 桌面启动）都汇到这一层，
 +        // 日志放这里才能覆盖全部入口 —— 之前放在 invoke 上，专用入口就漏了。
 +        crate::server::logging::log("[Plugin]", &format!(
-+            "Wasm 诊断 调用方法 [{method}]，参数 {} 字节，超时 {:?}，入口 {:?}",
-+            serde_json::to_vec(&params).map(|bytes| bytes.len()).unwrap_or(0), timeout, entry.kind()));
++            "Wasm 诊断 调用方法 [{method}]，参数 {} 字节，超时 {:?}，入口 {:?}，{}",
++            serde_json::to_vec(&params).map(|bytes| bytes.len()).unwrap_or(0), timeout, entry.kind(),
++            stack_probe()));
          let cancel = sink.as_ref().map(|sink| sink.cancel.clone())
              .or(external_cancel)
              .unwrap_or_else(|| self.shared.cancel.child_token());
-@@ -604,24 +641,47 @@ impl Runtime {
+@@ -604,24 +686,47 @@ impl Runtime {
          store.set_fuel(fuel)?;
          store.data().diagnostics.phase("instantiating");
          store.data().capture(store.get_fuel().ok(), None);
@@ -723,13 +802,13 @@ index a5a190c..affb942 100644
          store.data().diagnostics.phase("executing");
          store.data().capture(store.get_fuel().ok(), None);
          let input_length = store.data().input_bytes as i32;
-+        crate::server::logging::log("[Plugin]", &format!("{tag} 调用 a2a_call（payload={input_length} 字节）"));
++        crate::server::logging::log("[Plugin]", &format!("{tag} 调用 a2a_call（payload={input_length} 字节）{}", super::runtime::stack_probe()));
          let packed = call.call_async(&mut *store, (pointer, input_length)).await? as u64;
 +        crate::server::logging::log("[Plugin]", &format!("{tag} a2a_call 返回 {packed}"));
          store.data().diagnostics.phase("decoding");
          let pointer = (packed & 0xffff_ffff) as usize;
          let length = (packed >> 32) as usize;
-@@ -629,6 +689,22 @@ impl Runtime {
+@@ -629,6 +734,22 @@ impl Runtime {
          if length > store.data().context.message_limit() { return Err(wasmtime::Error::msg("Wasm 输出消息过大")); }
          let data = memory.data(&*store).get(pointer..pointer.checked_add(length).ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?)
              .ok_or_else(|| wasmtime::Error::msg("Wasm 输出越界"))?;

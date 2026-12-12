@@ -217,7 +217,7 @@ pub unsafe extern "C" fn agent2api_ios_start(
     // 余量只剩薄薄一层，调用链再深一点就又会踩线。栈是 mmap 出来的、
     // 按需提交，调大只花地址空间，不占物理内存。
     let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .thread_stack_size(16 * 1024 * 1024)
+        .thread_stack_size(32 * 1024 * 1024)
         .on_thread_start(install_thread_alt_stack)
         .enable_all()
         .build()
