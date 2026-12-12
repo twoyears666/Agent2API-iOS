@@ -41,12 +41,23 @@ final class GatewayDaemon {
 
     private init() {}
 
-    /// bundle 里的守护进程二进制路径
+    /// bundle 里的守护进程二进制路径。
+    ///
+    /// 二进制由 package.sh 放在 .app 根目录（与主可执行文件同级），不是
+    /// Resources 子目录。iOS 上 Bundle.main.resourcePath 就是 .app 本身，
+    /// 所以 path(forResource:) 通常能找到；但为稳妥再直接拼一次 bundlePath
+    /// —— 某些打包方式会把资源路径挪到别处。
     private var bundledBinary: String? {
-        guard let path = Bundle.main.path(forResource: Self.binaryName, ofType: nil) else {
-            return nil
+        let manager = FileManager.default
+        var candidates: [String] = []
+        if let path = Bundle.main.path(forResource: Self.binaryName, ofType: nil) {
+            candidates.append(path)
         }
-        return FileManager.default.isExecutableFile(atPath: path) ? path : nil
+        candidates.append(Bundle.main.bundlePath + "/" + Self.binaryName)
+        for path in candidates where manager.isExecutableFile(atPath: path) {
+            return path
+        }
+        return nil
     }
 
     /// 共享数据目录是否可用（不存在就尝试建），必要时把容器里的数据搬过来。

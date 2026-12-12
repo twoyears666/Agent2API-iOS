@@ -535,7 +535,7 @@ public final class GatewayBridge: NSObject {
         if daemon.launchdManaged {
             Self.fileLog("检测到 launchd 托管的网关（\(GatewayDaemon.sharedHome)）")
         }
-        for candidate in Self.candidatePorts() where daemon.probeExisting(port: candidate) {
+        for candidate in Self.candidatePorts() where daemon.probeExisting(port: Int(candidate)) {
             port = candidate
             lastError = nil
             daemon.adoptedExternal = true
@@ -548,9 +548,9 @@ public final class GatewayBridge: NSObject {
         // ── 试着拉起独立进程 ────────────────────────────────────
         // 有 bundle 内二进制就能拉。失败（无越狱 / 无权限）就回退进程内。
         for candidate in Self.candidatePorts() {
-            if let pid = daemon.spawnDetached(port: candidate) {
+            if let pid = daemon.spawnDetached(port: Int(candidate)) {
                 Self.fileLog("已拉起独立网关进程 pid=\(pid) 端口=\(candidate)，等待就绪…")
-                if daemon.waitUntilReady(port: candidate) {
+                if daemon.waitUntilReady(port: Int(candidate)) {
                     port = candidate
                     lastError = nil
                     daemon.adoptedExternal = true
