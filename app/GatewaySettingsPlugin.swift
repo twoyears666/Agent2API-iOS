@@ -24,6 +24,10 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "restartGateway", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getDocumentsPath", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "listBackups", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "beginBackupImport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "appendBackupImport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "finishBackupImport", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "discardBackupImport", returnType: CAPPluginReturnPromise),
     ]
 
     /// 端口配置文件：`Library/Application Support/Agent2API/gateway.port`
@@ -163,5 +167,97 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
         // 新的在前：用户刚拷进来的那个最可能在最上面
         files.sort { ($0["modified"] as? Int ?? 0) > ($1["modified"] as? Int ?? 0) }
         call.resolve(["files": files, "directory": directory.path])
+    }
+
+    /* ─── 从系统文件选择器导入：分块写入临时文件 ───────────────
+     *
+     * ── 为什么不让前端直接上传 ──────────────────────────────
+     * 网页里选完文件拿到的是 File 对象，没有真实路径，只能把字节传给
+     * `/api/backup/upload`。实测那条端点在 iOS 上会把整个网关卡死
+     * （multipart 和原始字节都卡：TCP 能连、所有 HTTP 请求一起挂住，
+     * 只能重启 App）。而 `/api/backup/import` 收绝对路径一切正常。
+     *
+     * 所以这里把「选中的文件」分块落到临时目录，再把路径交给网关。
+     * 分块是为了不把上百 MB 的备份一次性塞进 JS 桥（base64 会再涨 1/3）。
+     */
+
+    private static let importLock = NSLock()
+    private static var importHandles: [String: FileHandle] = [:]
+    private static var importPaths: [String: URL] = [:]
+
+    /// 开一个导入会话，返回 token 与最终路径（路径带 .a2ab，网关按扩展名校验）。
+    @objc func beginBackupImport(_ call: CAPPluginCall) {
+        let token = UUID().uuidString
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("agent2api-import-\(token).a2ab")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else {
+            call.reject("无法创建导入临时文件")
+            return
+        }
+        do {
+            let handle = try FileHandle(forWritingTo: url)
+            Self.importLock.lock()
+            Self.importHandles[token] = handle
+            Self.importPaths[token] = url
+            Self.importLock.unlock()
+            call.resolve(["token": token, "path": url.path])
+        } catch {
+            call.reject("打开导入临时文件失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 追加一块（base64）。前端按 2 MiB 切片，避免一次塞爆桥。
+    @objc func appendBackupImport(_ call: CAPPluginCall) {
+        guard let token = call.getString("token"),
+              let encoded = call.getString("data"),
+              let bytes = Data(base64Encoded: encoded) else {
+            call.reject("分块数据无效")
+            return
+        }
+        Self.importLock.lock()
+        let handle = Self.importHandles[token]
+        Self.importLock.unlock()
+        guard let handle else {
+            call.reject("导入会话不存在或已结束")
+            return
+        }
+        do {
+            try handle.write(contentsOf: bytes)
+            call.resolve(["written": bytes.count])
+        } catch {
+            call.reject("写入导入文件失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 收尾：关闭句柄并回报最终路径与大小。
+    @objc func finishBackupImport(_ call: CAPPluginCall) {
+        guard let token = call.getString("token") else {
+            call.reject("缺少 token")
+            return
+        }
+        Self.importLock.lock()
+        let handle = Self.importHandles.removeValue(forKey: token)
+        let url = Self.importPaths.removeValue(forKey: token)
+        Self.importLock.unlock()
+        guard let handle, let url else {
+            call.reject("导入会话不存在或已结束")
+            return
+        }
+        do {
+            try handle.close()
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            let size = (attributes?[.size] as? NSNumber)?.intValue ?? 0
+            call.resolve(["path": url.path, "size": size])
+        } catch {
+            call.reject("关闭导入文件失败：\(error.localizedDescription)")
+        }
+    }
+
+    /// 恢复完（或失败）后删掉临时文件，别把带凭据的备份留在 tmp 里。
+    @objc func discardBackupImport(_ call: CAPPluginCall) {
+        if let path = call.getString("path") {
+            try? FileManager.default.removeItem(atPath: path)
+        }
+        call.resolve([:])
     }
 }

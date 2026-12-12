@@ -1,5 +1,5 @@
 diff --git a/desktop-tauri/mobile/src/App.tsx b/desktop-tauri/mobile/src/App.tsx
-index b217416..da59a9e 100644
+index b217416..c382711 100644
 --- a/desktop-tauri/mobile/src/App.tsx
 +++ b/desktop-tauri/mobile/src/App.tsx
 @@ -24,6 +24,13 @@ import {
@@ -25,7 +25,40 @@ index b217416..da59a9e 100644
      if (server?.base) {
        void store.refresh(true)
      }
-@@ -144,6 +153,13 @@ export function App() {
+@@ -115,6 +124,32 @@ export function App() {
+     }
+   }, [])
+ 
++  /*
++   * 宽屏布局用 JS 打 class，不用 CSS 的 orientation 媒体查询。
++   *
++   * 台前调度可以任意拉窗口：设备横着、窗口却是竖的比例，这时
++   * `orientation: landscape` 仍然命中（它跟设备走），侧栏就收不掉；
++   * 反过来窗口够宽但设备竖着时又不命中，底栏也不出现 —— 两头都错。
++   * 这里只看真实视口尺寸，窗口一动就跟着切。
++   */
++  useEffect(() => {
++    const apply = () => {
++      const width = window.innerWidth
++      const height = window.innerHeight
++      document.documentElement.classList.toggle(
++        'fc-rail-mode',
++        width > height && width >= 700 && height >= 600,
++      )
++    }
++    apply()
++    window.addEventListener('resize', apply)
++    window.addEventListener('orientationchange', apply)
++    return () => {
++      window.removeEventListener('resize', apply)
++      window.removeEventListener('orientationchange', apply)
++    }
++  }, [])
++
+   if (packaged && !server) {
+     return (
+       <>
+@@ -144,6 +179,13 @@ export function App() {
        {tab === 'models' ? <ModelsView /> : null}
        {tab === 'routing' ? <RoutingView /> : null}
        {tab === 'keys' ? <KeysView /> : null}
@@ -41,10 +74,10 @@ index b217416..da59a9e 100644
        <NavigationDock />
 diff --git a/desktop-tauri/mobile/src/core/api-backup.ts b/desktop-tauri/mobile/src/core/api-backup.ts
 new file mode 100644
-index 0000000..58d3374
+index 0000000..6ea68a2
 --- /dev/null
 +++ b/desktop-tauri/mobile/src/core/api-backup.ts
-@@ -0,0 +1,194 @@
+@@ -0,0 +1,263 @@
 +import { Capacitor, registerPlugin } from '@capacitor/core'
 +import { ApiError, apiCall } from './client'
 +
@@ -83,6 +116,11 @@ index 0000000..58d3374
 +  getDocumentsPath(): Promise<{ path: string }>
 +  /** 列出目录里可恢复的备份（`.a2ab` / `.sql`），按修改时间倒序 */
 +  listBackups(): Promise<{ files: BackupFile[]; directory: string }>
++  /** 开一个导入会话，把系统文件选择器选中的文件分块落到临时目录 */
++  beginBackupImport(options: { name: string }): Promise<{ token: string; path: string }>
++  appendBackupImport(options: { token: string; data: string }): Promise<{ written: number }>
++  finishBackupImport(options: { token: string }): Promise<{ path: string; size: number }>
++  discardBackupImport(options: { path: string }): Promise<unknown>
 +}
 +
 +const GatewaySettings = registerPlugin<GatewaySettingsPlugin>('GatewaySettings')
@@ -230,6 +268,70 @@ index 0000000..58d3374
 +    stop: () => {
 +      stopped = true
 +    },
++  }
++}
++
++/** ArrayBuffer → base64（分段拼，避免大数组展开爆栈） */
++function toBase64(buffer: ArrayBuffer): string {
++  const bytes = new Uint8Array(buffer)
++  let binary = ''
++  const STEP = 0x8000
++  for (let index = 0; index < bytes.length; index += STEP) {
++    binary += String.fromCharCode(...bytes.subarray(index, index + STEP))
++  }
++  return btoa(binary)
++}
++
++/**
++ * 把系统文件选择器选中的文件搬到本机临时目录，返回真实路径。
++ *
++ * 走这条路而不是直接上传，是因为 `/api/backup/upload` 在 iOS 上会把整个
++ * 网关卡死（multipart 与原始字节都卡，实测 200 字节的包也能让所有请求
++ * 一起挂住）。而 `/api/backup/import` 收路径一切正常。
++ *
++ * 按 2 MiB 切片：JS 桥传的是 base64，一次性搬上百 MB 会把内存顶爆。
++ */
++export async function stagePickedFile(
++  file: File,
++  onProgress?: (ratio: number) => void,
++): Promise<string> {
++  if (!Capacitor.isPluginAvailable('GatewaySettings')) {
++    throw new ApiError('当前环境不支持选择本地文件，请用原生 App', 0)
++  }
++  const CHUNK = 2 * 1024 * 1024
++  const { token } = await GatewaySettings.beginBackupImport({ name: file.name })
++  let finished = false
++  try {
++    let offset = 0
++    while (offset < file.size) {
++      const slice = file.slice(offset, Math.min(offset + CHUNK, file.size))
++      const buffer = await slice.arrayBuffer()
++      await GatewaySettings.appendBackupImport({ token, data: toBase64(buffer) })
++      offset += buffer.byteLength
++      onProgress?.(file.size > 0 ? offset / file.size : 1)
++    }
++    const result = await GatewaySettings.finishBackupImport({ token })
++    finished = true
++    return result.path
++  } finally {
++    // 中途失败也要把句柄收掉，否则临时文件会一直被占着
++    if (!finished) {
++      try {
++        await GatewaySettings.finishBackupImport({ token })
++      } catch {
++        /* 会话可能已经结束，忽略 */
++      }
++    }
++  }
++}
++
++/** 恢复结束（成功或失败）后清掉临时文件：里面有全部账号密文 */
++export async function discardStagedFile(path: string): Promise<void> {
++  if (!Capacitor.isPluginAvailable('GatewaySettings')) return
++  try {
++    await GatewaySettings.discardBackupImport({ path })
++  } catch {
++    /* 清理失败不影响结果 */
 +  }
 +}
 +
@@ -734,7 +836,7 @@ index 405c1fb..6b98435 100644
  
  export function apiBase(): string {
 diff --git a/desktop-tauri/mobile/src/core/store.ts b/desktop-tauri/mobile/src/core/store.ts
-index f0fc9fd..babd4a7 100644
+index f0fc9fd..f333a1e 100644
 --- a/desktop-tauri/mobile/src/core/store.ts
 +++ b/desktop-tauri/mobile/src/core/store.ts
 @@ -30,10 +30,36 @@ import {
@@ -838,7 +940,29 @@ index f0fc9fd..babd4a7 100644
    try {
      localStorage.setItem(NAV_TABS_KEY, JSON.stringify(normalized))
    } catch {
-@@ -218,6 +273,30 @@ export const store = {
+@@ -210,7 +265,20 @@ export const store = {
+   setTab(tab: TabId): void {
+     if (state.tab === tab && !state.sheet) return
+     const prevTab = state.tab !== tab && state.navTabs.includes(state.tab) ? state.tab : state.prevTab
+-    patchState({ tab, prevTab, sheet: null })
++    /*
++     * 目标页不在导航里就补进去。
++     *
++     * NavigationDock 在「当前 tab 不在 navTabs 里」时整条返回 null（那是给
++     * 子页面用的），但页面之间的跳转也会 setTab 到导航里没有的 id —— 于是
++     * 底栏/侧栏会**整个消失**，而且因为 tab 一直停在那个 id 上，怎么转屏都
++     * 回不来。把目标补进导航，activeIdx 就永远有效。
++     */
++    if (state.navTabs.includes(tab)) {
++      patchState({ tab, prevTab, sheet: null })
++      return
++    }
++    const navTabs = saveNavTabs([...state.navTabs, tab])
++    patchState({ tab, prevTab, navTabs, sheet: null })
+   },
+ 
+   returnFromSubPage(): void {
+@@ -218,6 +286,32 @@ export const store = {
      patchState({ tab: target, sheet: null })
    },
  
@@ -850,7 +974,9 @@ index f0fc9fd..babd4a7 100644
 +   */
 +  bootstrapNavForWideScreen(): void {
 +    if (typeof window === 'undefined') return
-+    if (!window.matchMedia('(orientation: landscape) and (min-width: 700px) and (min-height: 600px)').matches) return
++    // 台前调度里窗口比例和设备方向是两回事，只看真实视口尺寸
++    const { innerWidth: width, innerHeight: height } = window
++    if (!(width > height && width >= 700 && height >= 600)) return
 +    const KEY = 'agent2api.mobile.wideNavBootstrapped'
 +    try {
 +      if (localStorage.getItem(KEY) === '1') return
@@ -870,7 +996,7 @@ index f0fc9fd..babd4a7 100644
      const navTabs = saveNavTabs(next)
      patchState({ navTabs })
 diff --git a/desktop-tauri/mobile/src/ui/components.tsx b/desktop-tauri/mobile/src/ui/components.tsx
-index 32b73d3..87add92 100644
+index 32b73d3..084f4af 100644
 --- a/desktop-tauri/mobile/src/ui/components.tsx
 +++ b/desktop-tauri/mobile/src/ui/components.tsx
 @@ -30,8 +30,7 @@ export function CommonScaffold({
@@ -897,7 +1023,19 @@ index 32b73d3..87add92 100644
    { id: 'settings', label: '设置', subtitle: '外观、导航与系统工具', icon: 'settings', required: true },
  ]
  
-@@ -124,7 +130,14 @@ export function NavigationDock() {
+@@ -116,7 +122,10 @@ export function NavigationDock() {
+   const { tab, navTabs, packaged, mobileUpdate } = useStore()
+   const items = navTabs.map(id => getTabMeta(id))
+   const activeIdx = items.findIndex(item => item.id === tab)
+-  if (activeIdx < 0) return null
++  // 只有导航本身是空的时候才整条不画；索引为 -1 时兜底到 0，
++  // 避免「某个页面不在导航里」把整条导航干掉。
++  if (items.length === 0) return null
++  const lensIdx = activeIdx < 0 ? 0 : activeIdx
+   const showSettingsDot = packaged && mobileUpdate?.hasUpdate === true
+ 
+   return (
+@@ -124,12 +133,19 @@ export function NavigationDock() {
        <nav
          className='fc-dock'
          aria-label={t('主导航')}
@@ -913,7 +1051,13 @@ index 32b73d3..87add92 100644
        >
          <div
            className='fc-dock-lens'
-@@ -489,8 +502,7 @@ export function BottomSheet({
+           style={{
+-            transform: `translateX(${activeIdx * 100}%)`,
++            transform: `translateX(${lensIdx * 100}%)`,
+           }}
+         />
+         {items.map(item => {
+@@ -489,8 +505,7 @@ export function BottomSheet({
              {actions}
              <button
                type='button'
@@ -923,7 +1067,7 @@ index 32b73d3..87add92 100644
                onClick={onClose}
                aria-label={t('关闭')}
              >
-@@ -524,25 +536,13 @@ export function EmptyBlock({
+@@ -524,25 +539,13 @@ export function EmptyBlock({
  }) {
    const detail = description ?? subtitle
    return (
@@ -955,7 +1099,7 @@ index 32b73d3..87add92 100644
    )
  }
 diff --git a/desktop-tauri/mobile/src/ui/flclash.css b/desktop-tauri/mobile/src/ui/flclash.css
-index 3906404..10bb43a 100644
+index 3906404..b6129ce 100644
 --- a/desktop-tauri/mobile/src/ui/flclash.css
 +++ b/desktop-tauri/mobile/src/ui/flclash.css
 @@ -34,7 +34,37 @@
@@ -1006,90 +1150,103 @@ index 3906404..10bb43a 100644
    --fc-divider: rgba(241, 243, 247, 0.10);
  
    --fc-primary: #60a5fa;
-@@ -613,3 +646,244 @@ textarea {
+@@ -613,3 +646,257 @@ textarea {
    color: var(--fc-on-primary);
    font-weight: 700;
  }
 +
-+/* ═══════════ iPad 横屏：底部悬浮 dock → 左侧细条 ═══════════ */
++/* ═══════════ 宽屏：底部悬浮 dock → 左侧细条 ═══════════ */
 +/*
 + * 3.6 的 dock 是 `position: fixed` 的悬浮条（不像 3.4.2 是 flex 兄弟节点），
 + * 所以这里必须显式给正文让出左侧空间。跟 3.4.2 那版不同，这里只有一个
 + * fixed 元素要管，没有一堆兄弟节点会跟着 flex-direction 重排 —— 反而简单。
-+ *
-+ * 触发条件同前：够宽 + 够高 + 横屏。iPhone 横屏不命中（高度不够）。
 + */
-+@media (orientation: landscape) and (min-width: 700px) and (min-height: 600px) {
-+  :root { --fc-rail-w: 76px; }
++/*
++ * 宽屏（iPad 横屏 / 台前调度拉宽）：底栏 → 左侧细条。
++ *
++ * 触发条件由 JS 打的 .fc-rail-mode 决定，不再用 CSS 的 orientation
++ * 媒体查询 —— 台前调度里窗口比例和设备方向是两回事，媒体查询跟设备走，
++ * 会把布局切错（设备横着、窗口竖着时侧栏该收不收）。
++ */
++:root.fc-rail-mode {
++  --fc-rail-w: 76px;
++  --fc-rail-item-h: 52px;
++  --fc-rail-gap: 4px;
++}
 +
-+  /*
-+   * 整个视图让开侧栏 —— **只加一次**，加在 .fc-app-shell 上。
-+   *
-+   * 之前的写法是给 .fc-view/.fc-page/.fc-scroll-body/[data-screen] 分别加
-+   * padding，结果同一个屏幕上叠加了几层偏移，左右还各留一大片空白；
-+   * 再加上给每个子元素单独 max-width:820 + margin:auto，每块各自居中，
-+   * 左边缘参差不齐 —— 就是「左右大空白、还不对齐」。
-+   *
-+   * 现在只改最外层：所有内容共用同一条左边线，内部布局完全不动。
-+   */
-+  .fc-app-shell {
-+    padding-left: calc(var(--fc-rail-w) + env(safe-area-inset-left, 0px));
-+  }
++/*
++ * 整个视图让开侧栏 —— **只加一次**，加在 .fc-app-shell 上。
++ *
++ * 之前的写法是给 .fc-view/.fc-page/.fc-scroll-body/[data-screen] 分别加
++ * padding，结果同一个屏幕上叠加了几层偏移，左右还各留一大片空白；
++ * 再加上给每个子元素单独 max-width:820 + margin:auto，每块各自居中，
++ * 左边缘参差不齐 —— 就是「左右大空白、还不对齐」。
++ *
++ * 现在只改最外层：所有内容共用同一条左边线，内部布局完全不动。
++ */
++.fc-rail-mode .fc-app-shell {
++  padding-left: calc(var(--fc-rail-w) + env(safe-area-inset-left, 0px));
++}
 +
-+  /* 宽屏上左右留 20px 就够（原来是 16px + 侧栏偏移，显得挤） */
-+  .fc-scroll-body {
-+    padding-left: 20px;
-+    padding-right: 20px;
-+    /* 密度：行间距从 14 收到 10，一屏能多放两行 */
-+    gap: 10px;
-+  }
++/* 宽屏上左右留 20px 就够（原来是 16px + 侧栏偏移，显得挤） */
++.fc-rail-mode .fc-scroll-body {
++  padding-left: 20px;
++  padding-right: 20px;
++  /* 密度：行间距从 14 收到 10，一屏能多放两行 */
++  gap: 10px;
++}
 +
-+  /* ── dock：底部悬浮条 → 左侧细条 ────────────────────────── */
-+  .fc-dock-wrap {
-+    left: 0;
-+    right: auto;
-+    top: 0;
-+    bottom: 0;
-+    width: calc(var(--fc-rail-w) + env(safe-area-inset-left, 0px));
-+    padding: calc(10px + var(--fc-safe-top, 0px)) 4px calc(max(var(--fc-safe-bottom, 0px), 10px) + 8px) calc(4px + env(safe-area-inset-left, 0px));
-+    justify-content: flex-start;
-+    align-items: flex-start;
-+  }
++/* ── dock：底部悬浮条 → 左侧细条 ────────────────────────── */
++.fc-rail-mode .fc-dock-wrap {
++  left: 0;
++  right: auto;
++  top: 0;
++  bottom: 0;
++  width: calc(var(--fc-rail-w) + env(safe-area-inset-left, 0px));
++  padding: calc(10px + var(--fc-safe-top, 0px)) 4px calc(max(var(--fc-safe-bottom, 0px), 10px) + 8px) calc(4px + env(safe-area-inset-left, 0px));
++  justify-content: flex-start;
++  align-items: flex-start;
++}
 +
-+  .fc-dock {
-+    width: 100%;
-+    max-width: none;
-+    height: auto;
-+    /* 用 100% 而不是 100dvh：台前调度的窗口高度和整屏不一致，
-+       dvh 会让侧栏比窗口还高，最后几项贴着底边被切掉。 */
-+    max-height: 100%;
-+    overflow-y: auto;
-+    scrollbar-width: none;
-+    display: flex;
-+    flex-direction: column;
-+    gap: 4px;
-+    padding: 4px 2px;
-+    border-radius: var(--fc-r-lg);
-+  }
-+  .fc-dock::-webkit-scrollbar { display: none; }
++.fc-rail-mode .fc-dock {
++  width: 100%;
++  max-width: none;
++  height: auto;
++  /* 用 100% 而不是 100dvh：台前调度的窗口高度和整屏不一致，
++     dvh 会让侧栏比窗口还高，最后几项贴着底边被切掉。 */
++  max-height: 100%;
++  overflow-y: auto;
++  scrollbar-width: none;
++  display: flex;
++  flex-direction: column;
++  gap: var(--fc-rail-gap);
++  padding: 4px 2px;
++  border-radius: var(--fc-r-lg);
++}
++.fc-rail-mode .fc-dock::-webkit-scrollbar { display: none; }
 +
-+  /* 指示器从横条变竖条 */
-+  .fc-dock-lens {
-+    top: 4px;
-+    bottom: auto;
-+    left: 2px;
-+    width: calc(100% - 4px);
-+    height: calc((100% - 8px) / var(--fc-dock-cols, 5));
-+    /* 必须包在 calc() 里：CSS 不允许直接写 var() * 100%，
-+       少了它整条声明会被判非法丢弃，inline 的 translateX 就继续生效，
-+       高亮会永远停在第一项（总览）。 */
-+    transform: translateY(calc(var(--fc-dock-active-idx, 0) * 100%)) !important;
-+  }
++/*
++ * 指示器：高度跟着**单个条目**走，位移按「条目高 + 间距」算。
++ *
++ * 之前是 height: calc((100% - 8px) / cols) + translateY(idx * 100%)。
++ * 一旦窗口变矮、侧栏被 max-height 截断变成可滚动，100% 就不再等于
++ * 条目总高，高光和实际条目会错开 —— 台前调度改高度时看到的上下偏移。
++ * 另外 translateY 必须包在 calc() 里：CSS 不允许直接写 var() * 100%，
++ * 少了它整条声明会被判非法丢弃，inline 的 translateX 就继续生效，
++ * 高亮会永远停在第一项。
++ */
++.fc-rail-mode .fc-dock-lens {
++  top: 4px;
++  bottom: auto;
++  left: 2px;
++  width: calc(100% - 4px);
++  height: var(--fc-rail-item-h);
++  transform: translateY(calc(var(--fc-dock-active-idx, 0) * (var(--fc-rail-item-h) + var(--fc-rail-gap)))) !important;
++}
 +
-+  .fc-dock-item {
-+    height: 52px;
-+    flex: 0 0 auto;
-+  }
++.fc-rail-mode .fc-dock-item {
++  height: var(--fc-rail-item-h);
++  flex: 0 0 auto;
 +}
 +
 +/* ═══════════ 原语 class：把高频内联样式收进这里 ═══════════ */
@@ -2708,7 +2865,7 @@ index 0000000..23b777e
 +  )
 +}
 diff --git a/desktop-tauri/mobile/src/views/SettingsView.tsx b/desktop-tauri/mobile/src/views/SettingsView.tsx
-index 72709ce..2b6e400 100644
+index 72709ce..d7ef0e6 100644
 --- a/desktop-tauri/mobile/src/views/SettingsView.tsx
 +++ b/desktop-tauri/mobile/src/views/SettingsView.tsx
 @@ -21,6 +21,7 @@ import {
@@ -2719,7 +2876,7 @@ index 72709ce..2b6e400 100644
    CommonCard,
    CommonScaffold,
    CommonSwitch,
-@@ -34,6 +35,18 @@ import {
+@@ -34,6 +35,20 @@ import {
  } from '../ui/components'
  import { GlyphIcon } from '../ui/icons'
  import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
@@ -2728,9 +2885,11 @@ index 72709ce..2b6e400 100644
 +  backupErrorText,
 +  backupFileName,
 +  exportBackupToPath,
++  discardStagedFile,
 +  importBackupFromPath,
 +  joinPath,
 +  listBackupFiles,
++  stagePickedFile,
 +  watchRestoreProgress,
 +  type BackupFile,
 +  type RestoreProgress,
@@ -2738,7 +2897,7 @@ index 72709ce..2b6e400 100644
  
  const THEME_OPTIONS: ReadonlyArray<{ id: ThemeMode; label: string }> = [
    { id: 'system', label: '跟随系统' },
-@@ -68,8 +81,23 @@ export function SettingsView() {
+@@ -68,8 +83,26 @@ export function SettingsView() {
    const [storage, setStorage] = useState<StorageSummary | null>(null)
    const [compacting, setCompacting] = useState(false)
    const [probing, setProbing] = useState(false)
@@ -2757,12 +2916,15 @@ index 72709ce..2b6e400 100644
 +  const [backupPicked, setBackupPicked] = useState<BackupFile | null>(null)
 +  const [backupFiles, setBackupFiles] = useState<BackupFile[]>([])
 +  const [backupListBusy, setBackupListBusy] = useState(false)
++  // 从系统文件选择器搬进来的临时文件：0~1 是搬运进度，null 表示没在搬
++  const [backupStaging, setBackupStaging] = useState<number | null>(null)
++  const [backupStagedPath, setBackupStagedPath] = useState<string | null>(null)
 +  const [restoreProgress, setRestoreProgress] = useState<RestoreProgress | null>(null)
 +
    const [updatePhase, setUpdatePhase] = useState<
      'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'downloaded'
    >('idle')
-@@ -85,6 +113,26 @@ export function SettingsView() {
+@@ -85,6 +118,26 @@ export function SettingsView() {
      })
    }, [])
  
@@ -2789,7 +2951,7 @@ index 72709ce..2b6e400 100644
    useEffect(() => {
      if (!mobileUpdate) {
        setUpdateInfo(null)
-@@ -220,6 +268,106 @@ export function SettingsView() {
+@@ -220,6 +273,135 @@ export function SettingsView() {
      }
    }
  
@@ -2824,6 +2986,10 @@ index 72709ce..2b6e400 100644
 +    setBackupError('')
 +    setBackupPicked(null)
 +    setRestoreProgress(null)
++    if (backupStagedPath) {
++      void discardStagedFile(backupStagedPath)
++      setBackupStagedPath(null)
++    }
 +  }
 +
 +  const handleExportBackup = async () => {
@@ -2865,6 +3031,26 @@ index 72709ce..2b6e400 100644
 +    }
 +  }
 +
++  const handlePickBackupFile = async (file: File) => {
++    if (backupStaging !== null || backupBusy) return
++    setBackupError('')
++    setBackupStaging(0)
++    try {
++      const path = await stagePickedFile(file, ratio => setBackupStaging(ratio))
++      setBackupPicked({
++        name: file.name,
++        path,
++        size: file.size,
++        modified: Date.now(),
++      })
++      setBackupStagedPath(path)
++    } catch (err) {
++      setBackupError(backupErrorText(err, '读取所选文件失败'))
++    } finally {
++      setBackupStaging(null)
++    }
++  }
++
 +  const handleRestoreBackup = async () => {
 +    if (backupBusy) return
 +    if (!backupPicked) {
@@ -2890,13 +3076,18 @@ index 72709ce..2b6e400 100644
 +      setBackupError(backupErrorText(err, '恢复失败'))
 +    } finally {
 +      setBackupBusy('')
++      // 临时文件里有全部账号密文，恢复完就删
++      if (backupStagedPath) {
++        void discardStagedFile(backupStagedPath)
++        setBackupStagedPath(null)
++      }
 +    }
 +  }
 +
    const handleLogout = async () => {
      await logout()
      store.clearCredentials()
-@@ -233,6 +381,42 @@ export function SettingsView() {
+@@ -233,6 +415,42 @@ export function SettingsView() {
    ]
    const currentLocaleLabel = localeList.find(o => o.value === currentLocale)?.label || t('跟随系统')
    const chineseActive = isChineseUnits()
@@ -2939,7 +3130,7 @@ index 72709ce..2b6e400 100644
    const navSummary = navTabs.map(id => t(getTabMeta(id).label)).join(' · ')
  
    return (
-@@ -303,6 +487,43 @@ export function SettingsView() {
+@@ -303,6 +521,43 @@ export function SettingsView() {
          />
        </ListGroup>
  
@@ -2983,7 +3174,7 @@ index 72709ce..2b6e400 100644
        <SectionHeader title='监控与转发' />
        <ListGroup>
          <ListItem
-@@ -588,6 +809,20 @@ export function SettingsView() {
+@@ -588,6 +843,20 @@ export function SettingsView() {
              </button>
            }
          />
@@ -3004,7 +3195,7 @@ index 72709ce..2b6e400 100644
          <ListItem
            icon='shield'
            title='修改管理员密码'
-@@ -609,6 +844,215 @@ export function SettingsView() {
+@@ -609,6 +878,237 @@ export function SettingsView() {
            onClick={() => void handleLogout()}
          />
        </ListGroup>
@@ -3046,14 +3237,36 @@ index 72709ce..2b6e400 100644
 +                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
 +              >
 +                <span style={{ fontSize: 13, fontWeight: 600 }}>备份文件</span>
-+                <button
-+                  type='button'
-+                  className='fc-btn is-tonal is-sm is-pill'
-+                  disabled={backupListBusy || Boolean(backupBusy)}
-+                  onClick={() => void refreshBackupFiles()}
-+                >
-+                  {backupListBusy ? '刷新中…' : '刷新'}
-+                </button>
++                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
++                  <label
++                    className='fc-btn is-primary is-sm is-pill'
++                    style={{ cursor: 'pointer', opacity: backupStaging !== null ? 0.6 : 1 }}
++                  >
++                    {backupStaging !== null
++                      ? `读取中 ${Math.round(backupStaging * 100)}%`
++                      : '选择文件…'}
++                    <input
++                      type='file'
++                      accept='.a2ab,.sql,application/octet-stream'
++                      style={{ display: 'none' }}
++                      disabled={backupStaging !== null || Boolean(backupBusy)}
++                      onChange={event => {
++                        const picked = event.target.files?.[0]
++                        // 清空 value，选同一个文件也能再次触发 change
++                        event.target.value = ''
++                        if (picked) void handlePickBackupFile(picked)
++                      }}
++                    />
++                  </label>
++                  <button
++                    type='button'
++                    className='fc-btn is-tonal is-sm is-pill'
++                    disabled={backupListBusy || Boolean(backupBusy) || backupStaging !== null}
++                    onClick={() => void refreshBackupFiles()}
++                  >
++                    {backupListBusy ? '刷新中…' : '刷新'}
++                  </button>
++                </div>
 +              </div>
 +              {backupFiles.length === 0 ? (
 +                <div
@@ -3064,8 +3277,8 @@ index 72709ce..2b6e400 100644
 +                    lineHeight: 1.6,
 +                  }}
 +                >
-+                  目录里还没有备份文件。先把电脑端导出的 .a2ab 放进「文件 → 我的 iPad →
-+                  Agent2API」，再点「刷新」。
++                  还没选文件。点上面的「选择文件…」从「文件」里挑电脑端导出的 .a2ab；
++                  也可以先把它拷进「文件 → 我的 iPad → Agent2API」，再点「刷新」。
 +                </div>
 +              ) : (
 +                <ListGroup>
