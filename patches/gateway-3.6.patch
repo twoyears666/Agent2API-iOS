@@ -982,10 +982,112 @@ index 4e4ea90..fe605dd 100644
 +    })
 +}
 diff --git a/desktop-tauri/src-tauri/server/src/server/logging.rs b/desktop-tauri/src-tauri/server/src/server/logging.rs
-index ac28cbd..bbc9bb4 100644
+index ac28cbd..566b185 100644
 --- a/desktop-tauri/src-tauri/server/src/server/logging.rs
 +++ b/desktop-tauri/src-tauri/server/src/server/logging.rs
-@@ -228,7 +228,18 @@ pub fn console_line(tag: &str, text: &str) {
+@@ -22,12 +22,92 @@ use std::time::{SystemTime, UNIX_EPOCH};
+ use chrono::{TimeZone, Utc};
+ use serde_json::Value;
+ 
++use std::sync::atomic::{AtomicU64, Ordering};
++
+ use crate::server::db::Db;
+ use crate::server::logs_store::{category_for_tag, LogEntry, LogStore, NewEntry};
+ 
+ /// 进程内唯一的日志库实例。启动时由 `init_store` 装入。
+ static STORE: OnceLock<LogStore> = OnceLock::new();
+ 
++/// 日志入库队列（专用写线程 + 有界通道）。
++///
++/// ── 为什么必须有它：iOS 上网关会整体卡死的根因 ──────────────
++/// 原来每一行日志都是 `block_in_place` + `LogStore::append`，而 append 要
++/// 先拿 `std::sync::Mutex`、再开一个 SQLite 事务。`block_in_place` 会把正在
++/// 跑任务的 tokio worker **转换成阻塞线程**。
++///
++/// 只要数据库有长时间写入（整库恢复、账号批量导入会写几十 MB 的 WAL），
++/// 锁就被占着；这时每条日志都会把一个 worker 转成阻塞线程去排队等锁。
++/// worker 很快被转空，多线程调度器再也没有线程去 poll 新任务 —— 表现就是
++/// **TCP 能连、所有 HTTP 请求一起超时、CPU 0%**，只能重启进程。
++/// `/api/backup/upload` 与 `/api/plugins/release` 只是最先撞上的两个。
++///
++/// 所以改成：日志只做「塞进通道」这一个动作，入库交给一条专用线程。
++/// 队列满就丢弃并计数（丢日志远好过整个网关停摆），恢复后补记一条，
++/// 不静默丢。
++static LOG_QUEUE: OnceLock<std::sync::mpsc::SyncSender<QueuedLog>> = OnceLock::new();
++static LOG_DROPPED: AtomicU64 = AtomicU64::new(0);
++
++struct QueuedLog {
++    level: String,
++    category: String,
++    message: String,
++}
++
++/// 队列容量：够吸收一次恢复期间的日志洪峰，又不至于堆爆内存。
++const LOG_QUEUE_CAPACITY: usize = 4096;
++
++/// 起专用写入线程。由 `init_store` 调用一次。
++fn start_log_writer() {
++    let (tx, rx) = std::sync::mpsc::sync_channel::<QueuedLog>(LOG_QUEUE_CAPACITY);
++    let spawned = std::thread::Builder::new()
++        .name("agent2api-log-writer".into())
++        // 入库只做 SQLite 写，不需要大栈
++        .stack_size(2 * 1024 * 1024)
++        .spawn(move || {
++            while let Ok(first) = rx.recv() {
++                let mut batch = vec![first];
++                // 把已经排上的都收走，一次处理完，减少锁与事务次数
++                while batch.len() < 256 {
++                    match rx.try_recv() {
++                        Ok(item) => batch.push(item),
++                        Err(_) => break,
++                    }
++                }
++                let dropped = LOG_DROPPED.swap(0, Ordering::Relaxed);
++                let Some(store) = store() else { continue };
++                for entry in batch {
++                    store.append(NewEntry {
++                        level: &entry.level,
++                        category: &entry.category,
++                        message: &entry.message,
++                        data: None,
++                        ts: None,
++                    });
++                }
++                if dropped > 0 {
++                    let note = format!("日志队列已满，丢弃了 {dropped} 条日志");
++                    store.append(NewEntry {
++                        level: "warn",
++                        category: "system",
++                        message: &note,
++                        data: None,
++                        ts: None,
++                    });
++                }
++            }
++        });
++    match spawned {
++        // 线程起来了才公布队列：起不来就保持 LOG_QUEUE 为空，
++        // enqueue_log 会退回同步写（宁可慢，也不能丢日志）。
++        Ok(_) => {
++            let _ = LOG_QUEUE.set(tx);
++        }
++        Err(_) => drop(tx),
++    }
++}
++
+ /// 是否需要把 debug 级别也上报入库（对应 Node 版 `opts.verbose`）
+ static VERBOSE: OnceLock<bool> = OnceLock::new();
+ 
+@@ -95,6 +175,8 @@ pub fn init_store(db: Option<Db>, verbose: bool) -> bool {
+     });
+     store.prune();
+     let _ = STORE.set(store);
++    // 入库线程必须在 STORE 装好之后再起：它内部要 store()
++    start_log_writer();
+     true
+ }
+ 
+@@ -228,22 +310,51 @@ pub fn console_line(tag: &str, text: &str) {
  /// 空文案直接跳过（只打控制台）。级别由 infer_level 推断。
  pub fn log(tag: &str, text: &str) {
      console_line(tag, text);
@@ -1004,3 +1106,68 @@ index ac28cbd..bbc9bb4 100644
      if trimmed.is_empty() {
          return;
      }
+-    let Some(store) = store() else {
++    if STORE.get().is_none() {
+         return;
+-    };
++    }
+     // 与 Node 版一致：message 为「标签 + 文案」，前端列表里能直接看到来源
+     let message = format!("{tag} {trimmed}");
+-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
+-        level: infer_level(tag, trimmed),
+-        category: category_of(tag),
+-        message: &message,
+-        data: None,
+-        ts: None,
+-    }));
++    enqueue_log(infer_level(tag, trimmed), category_of(tag), message);
++}
++
++/// 把一条日志投递给专用写线程。
++///
++/// **绝不能在这里做任何阻塞动作** —— 调用方大多在 tokio worker 上，一次
++/// `block_in_place` 或等锁就可能把整个运行时拖停（见 `LOG_QUEUE` 的说明）。
++/// 队列满时直接丢弃并计数：日志可以少几条，网关不能停。
++fn enqueue_log(level: &str, category: &str, message: String) {
++    let Some(queue) = LOG_QUEUE.get() else {
++        // 写线程没起来（非服务形态 / 起线程失败）：退回同步写一次。
++        // 这条路径只在启动早期或极端情况下走，不在热路径上。
++        if let Some(store) = store() {
++            store.append(NewEntry { level, category, message: &message, data: None, ts: None });
++        }
++        return;
++    };
++    let item = QueuedLog {
++        level: level.to_string(),
++        category: category.to_string(),
++        message,
++    };
++    if queue.try_send(item).is_err() {
++        LOG_DROPPED.fetch_add(1, Ordering::Relaxed);
++    }
+ }
+ 
+ /// 显式指定级别的日志，其余行为与 `log()` 完全一致。
+@@ -261,17 +372,13 @@ pub fn log_with_level(tag: &str, text: &str, level: &str) {
+     if trimmed.is_empty() {
+         return;
+     }
+-    let Some(store) = store() else {
++    if STORE.get().is_none() {
+         return;
+-    };
++    }
+     let message = format!("{tag} {trimmed}");
+-    crate::server::core::blocking::in_place(|| store.append(NewEntry {
+-        level,
+-        category: category_of(tag),
+-        message: &message,
+-        data: None,
+-        ts: None,
+-    }));
++    // 级别是调用方给的 &'static str（"info" / "warn" / "error"），
++    // 队列存的是 'static，所以这里可以直接透传，不用 normalize。
++    enqueue_log(level, category_of(tag), message);
+ }
+ 
+ /// 调试日志：只有开关打开时才入库（对应 Node 版 verbose()）。
