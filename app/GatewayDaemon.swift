@@ -35,8 +35,11 @@ final class GatewayDaemon {
 
     /// 本次由 App 拉起的子进程 pid（0 表示没拉起过）
     private(set) var spawnedPid: pid_t = 0
-    /// 是否采用了「外部已有网关」
-    private(set) var adoptedExternal = false
+    /// 是否采用了「外部已有网关」。
+    ///
+    /// 这个标记由 GatewayBridge 在采用外部网关时置位（它才是决定走哪条
+    /// 启动路径的地方），所以 setter 不能收成 private。
+    var adoptedExternal = false
     private(set) var lastError: String?
 
     private init() {}
