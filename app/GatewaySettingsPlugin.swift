@@ -22,6 +22,7 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "setJitMode", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getJitMode", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "restartGateway", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "getDocumentsPath", returnType: CAPPluginReturnPromise),
     ]
 
     /// 端口配置文件：`Library/Application Support/Agent2API/gateway.port`
@@ -92,5 +93,31 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
             "port": Self.readPort() ?? 3066,
             "running": GatewayBridge.shared.baseURL ?? NSNull(),
         ])
+    }
+
+    /// 整库备份的落盘目录：`Documents/Agent2API`。
+    ///
+    /// ── 为什么走原生而不是让前端存 Blob ────────────────────────
+    /// 电脑端备份是「选一个路径，网关自己写文件」；iOS 上 WKWebView 没有
+    /// 目录选择器，`<a download>` 存下来的 Blob 也进不了「文件」App。
+    /// 而网关与 App 同进程、没有沙箱限制，`/api/backup/export` 收一个绝对
+    /// 路径就能直接写 —— 所以只要把 Documents 的真实路径告诉前端即可。
+    ///
+    /// 目录必须是 Documents：Info.plist 里 `UIFileSharingEnabled` 与
+    /// `LSSupportsOpeningDocumentsInPlace` 都为 true，只有 Documents 会出现在
+    /// 「文件 → 我的 iPad → Agent2API」里，用户才能把它拷进电脑或从电脑拷回来。
+    /// Library/Application Support 不行 —— 那里对用户不可见。
+    ///
+    /// 目录在这里就建好：网关的导出只负责写文件，不保证逐级建目录。
+    @objc func getDocumentsPath(_ call: CAPPluginCall) {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let directory = documents.appendingPathComponent("Agent2API", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        } catch {
+            call.reject("创建备份目录失败：\(error.localizedDescription)")
+            return
+        }
+        call.resolve(["path": directory.path])
     }
 }

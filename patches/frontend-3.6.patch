@@ -39,6 +39,199 @@ index b217416..da59a9e 100644
        {tab === 'chat' ? <ChatView /> : null}
        {tab === 'settings' ? <SettingsView /> : null}
        <NavigationDock />
+diff --git a/desktop-tauri/mobile/src/core/api-backup.ts b/desktop-tauri/mobile/src/core/api-backup.ts
+new file mode 100644
+index 0000000..d00418e
+--- /dev/null
++++ b/desktop-tauri/mobile/src/core/api-backup.ts
+@@ -0,0 +1,187 @@
++import { Capacitor, registerPlugin } from '@capacitor/core'
++import { ApiError, apiCall, authHeaders, url } from './client'
++
++/**
++ * 整库备份 / 恢复（手机端）。
++ *
++ * ── 与电脑端的关系 ─────────────────────────────────────────
++ * 用的是同一套网关接口，不新增后端：
++ *   · `POST /api/backup/export`  按绝对路径写 `.a2ab`（网关自己落盘）
++ *   · `POST /api/backup/upload`  multipart 上传 `.a2ab` 后恢复
++ *   · `GET  /api/backup/progress` 恢复进度（电脑端弹窗每 500ms 拉一次）
++ *
++ * 两个方向走不同通道，原因是 iOS 的约束：
++ *   · 导出：WKWebView 存不了 Blob 到「文件」App，所以把 Documents 路径交给
++ *     网关，让它直接写文件 —— 与电脑端「选路径导出」是同一语义。
++ *   · 导入：用户在「文件」里挑一个文件，`<input type=file>` 拿到的字节
++ *     走 multipart 上传，不需要把整个文件读成 base64。
++ */
++
++type GatewaySettingsPlugin = {
++  /** 备份落盘目录（`Documents/Agent2API`），由原生侧创建 */
++  getDocumentsPath(): Promise<{ path: string }>
++}
++
++const GatewaySettings = registerPlugin<GatewaySettingsPlugin>('GatewaySettings')
++
++/** 加密备份的扩展名，与网关 `backup::BACKUP_EXTENSION` 一致 */
++export const BACKUP_EXTENSION = 'a2ab'
++
++/** 旧版整库导出（.sql），网关的导入仍兼容 */
++export const LEGACY_EXTENSION = 'sql'
++
++/** 导出选项（对应网关 `ExportOptions`） */
++export type BackupExportOptions = {
++  includeLogs: boolean
++  password: string
++}
++
++/** 导出结果（对应 `backup::archive` 写完后返回的 JSON） */
++export type BackupExportResult = {
++  bytes?: number
++  tables?: number
++  encrypted?: boolean
++  includedKeys?: string[]
++  format?: string
++}
++
++/** 恢复进度（对应 `GET /api/backup/progress`） */
++export type RestoreProgress = {
++  active?: boolean
++  phase?: string
++  percent?: number
++  done?: boolean
++  failed?: boolean
++  error?: string | null
++  result?: unknown
++  startedAt?: number
++  finishedAt?: number | null
++}
++
++/**
++ * 备份文件名：`agent2api-backup-20261212-160000.a2ab`。
++ * 与网关 `/api/backup/download` 的命名保持一致，方便两端互认。
++ */
++export function backupFileName(now: Date = new Date()): string {
++  const pad = (value: number) => String(value).padStart(2, '0')
++  const date = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}`
++  const time = `${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
++  return `agent2api-backup-${date}-${time}.${BACKUP_EXTENSION}`
++}
++
++/**
++ * 导出目录（原生侧保证存在）。
++ *
++ * 非原生环境（浏览器里跑 dev）返回 null —— 那种情况没有沙盒路径，
++ * 界面会退回「浏览器下载」的提示，而不是报错。
++ */
++export async function backupDirectory(): Promise<string | null> {
++  if (!Capacitor.isPluginAvailable('GatewaySettings')) return null
++  try {
++    const { path } = await GatewaySettings.getDocumentsPath()
++    return path || null
++  } catch {
++    return null
++  }
++}
++
++/** 拼接落盘路径（网关只接受绝对路径） */
++export function joinPath(directory: string, name: string): string {
++  return `${directory.replace(/\/+$/, '')}/${name}`
++}
++
++/** 按路径导出整库备份。网关同步写完才返回，大库会久一点。 */
++export function exportBackupToPath(
++  filePath: string,
++  options: BackupExportOptions,
++): Promise<BackupExportResult> {
++  return apiCall<BackupExportResult>('/api/backup/export', {
++    method: 'POST',
++    body: {
++      filePath,
++      password: options.password,
++      includeLogs: options.includeLogs,
++    },
++  })
++}
++
++/**
++ * 上传一个备份文件并恢复。
++ *
++ * 字段名与网关 `write_multipart` 对齐：`password` + `backup`。
++ * 密码必须排在文件前面 —— 网关按到达顺序读，先给密码能少一次「文件已落盘
++ * 才发现密码不合法」的无效写入。
++ */
++export async function uploadBackupFile(
++  file: File,
++  password: string,
++  signal?: AbortSignal,
++): Promise<unknown> {
++  const form = new FormData()
++  form.append('password', password)
++  form.append('backup', file, file.name || `backup.${BACKUP_EXTENSION}`)
++
++  let response: Response
++  try {
++    response = await fetch(url('/api/backup/upload'), {
++      method: 'POST',
++      headers: authHeaders(),
++      body: form,
++      signal,
++    })
++  } catch (error) {
++    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
++      throw error
++    }
++    throw new ApiError(
++      `无法连接网关：${error instanceof Error ? error.message : String(error)}`,
++      0,
++    )
++  }
++
++  const text = await response.text()
++  let payload: unknown = null
++  try {
++    payload = text ? JSON.parse(text) : null
++  } catch {
++    throw new ApiError(text.trim() || `网关返回了空响应（HTTP ${response.status}）`, response.status)
++  }
++  if (!response.ok) {
++    const message =
++      (payload as { error?: { message?: string } } | null)?.error?.message ||
++      `恢复失败（HTTP ${response.status}）`
++    throw new ApiError(message, response.status)
++  }
++  return payload
++}
++
++/** 恢复进度快照 */
++export function fetchRestoreProgress(): Promise<RestoreProgress> {
++  return apiCall<RestoreProgress>('/api/backup/progress')
++}
++
++/**
++ * 轮询恢复进度，直到 done / failed。
++ *
++ * 500ms 一次、最多 10 分钟，与电脑端弹窗的节奏一致：恢复要重写整个库，
++ * 慢一点很正常，但卡死不能无限等。
++ */
++export async function waitForRestore(
++  onProgress?: (progress: RestoreProgress) => void,
++  options: { intervalMs?: number; timeoutMs?: number } = {},
++): Promise<RestoreProgress> {
++  const interval = options.intervalMs ?? 500
++  const deadline = Date.now() + (options.timeoutMs ?? 10 * 60 * 1000)
++  for (;;) {
++    const progress = await fetchRestoreProgress()
++    onProgress?.(progress)
++    if (progress.failed) {
++      throw new ApiError(progress.error || '恢复失败', 500)
++    }
++    if (progress.done) return progress
++    if (Date.now() > deadline) {
++      throw new ApiError('恢复耗时过长，请稍后回来看结果', 0)
++    }
++    await new Promise(resolve => setTimeout(resolve, interval))
++  }
++}
 diff --git a/desktop-tauri/mobile/src/core/api-extras.ts b/desktop-tauri/mobile/src/core/api-extras.ts
 index ee13722..d53e2e0 100644
 --- a/desktop-tauri/mobile/src/core/api-extras.ts
@@ -2503,10 +2696,34 @@ index 0000000..23b777e
 +  )
 +}
 diff --git a/desktop-tauri/mobile/src/views/SettingsView.tsx b/desktop-tauri/mobile/src/views/SettingsView.tsx
-index 72709ce..72f825b 100644
+index 72709ce..2a9fa5a 100644
 --- a/desktop-tauri/mobile/src/views/SettingsView.tsx
 +++ b/desktop-tauri/mobile/src/views/SettingsView.tsx
-@@ -68,6 +68,9 @@ export function SettingsView() {
+@@ -21,6 +21,7 @@ import {
+   type MobileUpdateInfo,
+ } from '../core/updater'
+ import {
++  BottomSheet,
+   CommonCard,
+   CommonScaffold,
+   CommonSwitch,
+@@ -34,6 +35,15 @@ import {
+ } from '../ui/components'
+ import { GlyphIcon } from '../ui/icons'
+ import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
++import {
++  backupDirectory,
++  backupFileName,
++  exportBackupToPath,
++  joinPath,
++  uploadBackupFile,
++  waitForRestore,
++  type RestoreProgress,
++} from '../core/api-backup'
+ 
+ const THEME_OPTIONS: ReadonlyArray<{ id: ThemeMode; label: string }> = [
+   { id: 'system', label: '跟随系统' },
+@@ -68,8 +78,21 @@ export function SettingsView() {
    const [storage, setStorage] = useState<StorageSummary | null>(null)
    const [compacting, setCompacting] = useState(false)
    const [probing, setProbing] = useState(false)
@@ -2515,8 +2732,20 @@ index 72709ce..72f825b 100644
 +  const [portDraft, setPortDraft] = useState('3066')
    const [gatewayVer, setGatewayVer] = useState<string>('')
  
++  // 整库备份 / 恢复
++  const [backupSheet, setBackupSheet] = useState<'export' | 'restore' | null>(null)
++  const [backupPassword, setBackupPassword] = useState('')
++  const [backupRepeat, setBackupRepeat] = useState('')
++  const [backupIncludeLogs, setBackupIncludeLogs] = useState(true)
++  const [backupBusy, setBackupBusy] = useState<'' | 'export' | 'restore'>('')
++  const [backupError, setBackupError] = useState('')
++  const [backupFile, setBackupFile] = useState<File | null>(null)
++  const [restoreProgress, setRestoreProgress] = useState<RestoreProgress | null>(null)
++
    const [updatePhase, setUpdatePhase] = useState<
-@@ -85,6 +88,26 @@ export function SettingsView() {
+     'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'downloaded'
+   >('idle')
+@@ -85,6 +108,26 @@ export function SettingsView() {
      })
    }, [])
  
@@ -2543,7 +2772,97 @@ index 72709ce..72f825b 100644
    useEffect(() => {
      if (!mobileUpdate) {
        setUpdateInfo(null)
-@@ -233,6 +256,42 @@ export function SettingsView() {
+@@ -220,6 +263,89 @@ export function SettingsView() {
+     }
+   }
+ 
++  /* ─── 整库备份 / 恢复 ───────────────────────────────────
++   * 电脑端是「选路径 + 密码」，iOS 上换成「写进 Documents + 密码」：
++   * 语义一致，用户拿文件的地方换成「文件」App。 */
++  const openBackupSheet = (kind: 'export' | 'restore') => {
++    setBackupPassword('')
++    setBackupRepeat('')
++    setBackupError('')
++    setBackupFile(null)
++    setRestoreProgress(null)
++    setBackupSheet(kind)
++  }
++
++  const closeBackupSheet = () => {
++    if (backupBusy) return
++    setBackupSheet(null)
++    setBackupPassword('')
++    setBackupRepeat('')
++    setBackupError('')
++    setBackupFile(null)
++    setRestoreProgress(null)
++  }
++
++  const handleExportBackup = async () => {
++    if (backupBusy) return
++    // 与电脑端同一套校验：至少 12 位，两次一致
++    if (Array.from(backupPassword).length < 12) {
++      setBackupError('备份密码至少需要 12 位，建议使用较长且不重复的密码')
++      return
++    }
++    if (backupPassword !== backupRepeat) {
++      setBackupError('两次输入的备份密码不一致')
++      return
++    }
++    const directory = await backupDirectory()
++    if (!directory) {
++      setBackupError('当前环境拿不到备份目录，请用原生 App 导出')
++      return
++    }
++    setBackupBusy('export')
++    setBackupError('')
++    try {
++      const name = backupFileName()
++      const result = await exportBackupToPath(joinPath(directory, name), {
++        includeLogs: backupIncludeLogs,
++        password: backupPassword,
++      })
++      const size = result?.bytes ? formatBytes(result.bytes) : ''
++      store.toast(
++        `已备份到「文件 → Agent2API」：${name}${size ? `（${size}）` : ''}`,
++        'success',
++      )
++      setBackupSheet(null)
++      setBackupPassword('')
++      setBackupRepeat('')
++    } catch (err) {
++      setBackupError(err instanceof Error ? err.message : '备份失败')
++    } finally {
++      setBackupBusy('')
++    }
++  }
++
++  const handleRestoreBackup = async () => {
++    if (backupBusy) return
++    if (!backupFile) {
++      setBackupError('请先选择备份文件（.a2ab，旧版 .sql 也支持）')
++      return
++    }
++    setBackupBusy('restore')
++    setBackupError('')
++    try {
++      await uploadBackupFile(backupFile, backupPassword)
++      const final = await waitForRestore(setRestoreProgress)
++      if (final.failed) throw new Error(final.error || '恢复失败')
++      store.toast('整库恢复完成，即将重新加载', 'success')
++      // 恢复后库里的会话令牌会被清空（access.rs 的既有行为），必须重新加载
++      setTimeout(() => window.location.reload(), 800)
++    } catch (err) {
++      setBackupError(err instanceof Error ? err.message : '恢复失败')
++    } finally {
++      setBackupBusy('')
++    }
++  }
++
+   const handleLogout = async () => {
+     await logout()
+     store.clearCredentials()
+@@ -233,6 +359,42 @@ export function SettingsView() {
    ]
    const currentLocaleLabel = localeList.find(o => o.value === currentLocale)?.label || t('跟随系统')
    const chineseActive = isChineseUnits()
@@ -2586,7 +2905,7 @@ index 72709ce..72f825b 100644
    const navSummary = navTabs.map(id => t(getTabMeta(id).label)).join(' · ')
  
    return (
-@@ -303,6 +362,43 @@ export function SettingsView() {
+@@ -303,6 +465,43 @@ export function SettingsView() {
          />
        </ListGroup>
  
@@ -2630,6 +2949,213 @@ index 72709ce..72f825b 100644
        <SectionHeader title='监控与转发' />
        <ListGroup>
          <ListItem
+@@ -588,6 +787,20 @@ export function SettingsView() {
+             </button>
+           }
+         />
++        <ListItem
++          icon='database'
++          title='备份整库'
++          subtitle='导出加密 .a2ab 到「文件」App，可跨机器恢复'
++          chevron
++          onClick={() => openBackupSheet('export')}
++        />
++        <ListItem
++          icon='refresh'
++          title='恢复整库'
++          subtitle='从电脑端备份恢复账号、配置与网关 Key'
++          chevron
++          onClick={() => openBackupSheet('restore')}
++        />
+         <ListItem
+           icon='shield'
+           title='修改管理员密码'
+@@ -609,6 +822,185 @@ export function SettingsView() {
+           onClick={() => void handleLogout()}
+         />
+       </ListGroup>
++      <BottomSheet
++        open={backupSheet !== null}
++        title={backupSheet === 'restore' ? '恢复整库' : '备份整库'}
++        onClose={closeBackupSheet}
++        footer={
++          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
++            <button
++              type='button'
++              className='fc-btn is-tonal is-sm is-pill'
++              disabled={Boolean(backupBusy)}
++              onClick={closeBackupSheet}
++            >
++              取消
++            </button>
++            <button
++              type='button'
++              className='fc-btn is-primary is-sm is-pill'
++              disabled={Boolean(backupBusy)}
++              onClick={() => void (backupSheet === 'restore' ? handleRestoreBackup() : handleExportBackup())}
++            >
++              {backupBusy === 'export'
++                ? '备份中…'
++                : backupBusy === 'restore'
++                  ? '恢复中…'
++                  : backupSheet === 'restore'
++                    ? '开始恢复'
++                    : '导出备份'}
++            </button>
++          </div>
++        }
++      >
++        <CommonCard>
++          {backupSheet === 'restore' ? (
++            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
++              <span style={{ fontSize: 13, fontWeight: 600 }}>备份文件</span>
++              <input
++                className='fc-input'
++                type='file'
++                accept='.a2ab,.sql,application/octet-stream'
++                disabled={Boolean(backupBusy)}
++                onChange={event => {
++                  setBackupFile(event.target.files?.[0] ?? null)
++                  setBackupError('')
++                }}
++              />
++              <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)' }}>
++                {backupFile
++                  ? `已选择 ${backupFile.name}（${formatBytes(backupFile.size)}）`
++                  : '从「文件」里选电脑端导出的 .a2ab 加密包'}
++              </span>
++            </div>
++          ) : null}
++
++          <div
++            style={{
++              display: 'flex',
++              flexDirection: 'column',
++              gap: 8,
++              marginTop: backupSheet === 'restore' ? 14 : 0,
++            }}
++          >
++            <span style={{ fontSize: 13, fontWeight: 600 }}>备份密码</span>
++            <input
++              className='fc-input'
++              type='password'
++              autoComplete='new-password'
++              placeholder={
++                backupSheet === 'restore'
++                  ? '输入该备份文件的密码'
++                  : '至少 12 位，恢复时要输入同一个'
++              }
++              value={backupPassword}
++              disabled={Boolean(backupBusy)}
++              onChange={event => {
++                setBackupPassword(event.target.value)
++                setBackupError('')
++              }}
++            />
++            {backupSheet === 'export' ? (
++              <input
++                className='fc-input'
++                type='password'
++                autoComplete='new-password'
++                placeholder='再输入一次'
++                value={backupRepeat}
++                disabled={Boolean(backupBusy)}
++                onChange={event => {
++                  setBackupRepeat(event.target.value)
++                  setBackupError('')
++                }}
++              />
++            ) : null}
++          </div>
++
++          {backupSheet === 'export' ? (
++            <div
++              style={{
++                display: 'flex',
++                alignItems: 'center',
++                justifyContent: 'space-between',
++                gap: 12,
++                marginTop: 14,
++              }}
++            >
++              <div style={{ flex: 1, minWidth: 0 }}>
++                <div style={{ fontSize: 13, fontWeight: 600 }}>包含日志与调试报文</div>
++                <div
++                  style={{ fontSize: 12, color: 'var(--fc-text-secondary)', marginTop: 2 }}
++                >
++                  关掉只备份业务数据（账号、配置与余额记录），文件显著变小
++                </div>
++              </div>
++              <CommonSwitch
++                checked={backupIncludeLogs}
++                disabled={Boolean(backupBusy)}
++                onChange={setBackupIncludeLogs}
++              />
++            </div>
++          ) : null}
++
++          {backupSheet === 'restore' && restoreProgress ? (
++            <div
++              style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 14 }}
++            >
++              <div
++                style={{
++                  display: 'flex',
++                  justifyContent: 'space-between',
++                  fontSize: 12,
++                  color: 'var(--fc-text-secondary)',
++                }}
++              >
++                <span>{restoreProgress.phase || '准备中…'}</span>
++                <span>{restoreProgress.percent ?? 0}%</span>
++              </div>
++              <div
++                style={{
++                  height: 6,
++                  borderRadius: 999,
++                  background: 'var(--fc-inset)',
++                  overflow: 'hidden',
++                }}
++              >
++                <div
++                  style={{
++                    height: '100%',
++                    width: `${Math.max(4, restoreProgress.percent ?? 0)}%`,
++                    background: 'var(--fc-primary)',
++                    transition: 'width 180ms ease',
++                  }}
++                />
++              </div>
++            </div>
++          ) : null}
++
++          <div
++            className='fc-inner-block'
++            style={{
++              fontSize: 12,
++              color: 'var(--fc-text-secondary)',
++              marginTop: 14,
++              lineHeight: 1.6,
++            }}
++          >
++            {backupSheet === 'restore'
++              ? '恢复会用备份里的数据整体替换本机库：账号、配置、网关 Key 与云同步凭据都来自备份，本机现有数据不保留。恢复后需要重新登录面板。'
++              : '一个 .a2ab 文件即可跨机器恢复，账号、网关 Key 与云同步凭据无需另行复制密钥。插件程序与库外文件不在整库备份范围。'}
++          </div>
++
++          {backupError ? (
++            <div
++              style={{ fontSize: 12.5, color: 'var(--fc-danger)', marginTop: 10 }}
++            >
++              {backupError}
++            </div>
++          ) : null}
++        </CommonCard>
++      </BottomSheet>
++
+     </CommonScaffold>
+   )
+ }
 diff --git a/desktop-tauri/mobile/src/views/ToolsView.tsx b/desktop-tauri/mobile/src/views/ToolsView.tsx
 new file mode 100644
 index 0000000..4167ed6
