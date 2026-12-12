@@ -23,6 +23,7 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
         CAPPluginMethod(name: "getJitMode", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "restartGateway", returnType: CAPPluginReturnPromise),
         CAPPluginMethod(name: "getDocumentsPath", returnType: CAPPluginReturnPromise),
+        CAPPluginMethod(name: "listBackups", returnType: CAPPluginReturnPromise),
     ]
 
     /// 端口配置文件：`Library/Application Support/Agent2API/gateway.port`
@@ -110,8 +111,7 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
     ///
     /// 目录在这里就建好：网关的导出只负责写文件，不保证逐级建目录。
     @objc func getDocumentsPath(_ call: CAPPluginCall) {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let directory = documents.appendingPathComponent("Agent2API", isDirectory: true)
+        let directory = Self.backupDirectory()
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         } catch {
@@ -119,5 +119,49 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
             return
         }
         call.resolve(["path": directory.path])
+    }
+
+    /// 备份目录（`Documents/Agent2API`），供两个方法共用。
+    private static func backupDirectory() -> URL {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        return documents.appendingPathComponent("Agent2API", isDirectory: true)
+    }
+
+    /// 列出备份目录里可恢复的文件（`.a2ab` / 旧版 `.sql`）。
+    ///
+    /// ── 为什么不是「让用户选任意文件」──────────────────────────
+    /// 网页里 `<input type=file>` 拿到的是 File 对象，**没有真实路径**，
+    /// 只能把字节 multipart 传给 `/api/backup/upload`。实测那条端点在
+    /// iOS 上会把整个网关卡死（200 字节的包也一样：TCP 能连，所有 HTTP
+    /// 请求一起挂住，只能重启 App）。而 `/api/backup/import` 收绝对路径
+    /// 走得好好的 —— 与电脑端「选路径导入」也是同一语义。
+    ///
+    /// 所以这里把目录列给前端选：用户先用「文件」App 把电脑端导出的
+    /// .a2ab 拷进「我的 iPad → Agent2API」，再在设置里挑。
+    @objc func listBackups(_ call: CAPPluginCall) {
+        let directory = Self.backupDirectory()
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey, .isRegularFileKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles],
+        )) ?? []
+        var files: [[String: Any]] = []
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            guard ext == "a2ab" || ext == "sql" else { continue }
+            let values = try? url.resourceValues(forKeys: Set(keys))
+            if values?.isRegularFile == false { continue }
+            files.append([
+                "name": url.lastPathComponent,
+                "path": url.path,
+                "size": values?.fileSize ?? 0,
+                "modified": Int(((values?.contentModificationDate ?? Date()).timeIntervalSince1970) * 1000),
+            ])
+        }
+        // 新的在前：用户刚拷进来的那个最可能在最上面
+        files.sort { ($0["modified"] as? Int ?? 0) > ($1["modified"] as? Int ?? 0) }
+        call.resolve(["files": files, "directory": directory.path])
     }
 }

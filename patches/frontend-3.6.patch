@@ -41,12 +41,12 @@ index b217416..da59a9e 100644
        <NavigationDock />
 diff --git a/desktop-tauri/mobile/src/core/api-backup.ts b/desktop-tauri/mobile/src/core/api-backup.ts
 new file mode 100644
-index 0000000..d00418e
+index 0000000..58d3374
 --- /dev/null
 +++ b/desktop-tauri/mobile/src/core/api-backup.ts
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,194 @@
 +import { Capacitor, registerPlugin } from '@capacitor/core'
-+import { ApiError, apiCall, authHeaders, url } from './client'
++import { ApiError, apiCall } from './client'
 +
 +/**
 + * 整库备份 / 恢复（手机端）。
@@ -54,28 +54,41 @@ index 0000000..d00418e
 + * ── 与电脑端的关系 ─────────────────────────────────────────
 + * 用的是同一套网关接口，不新增后端：
 + *   · `POST /api/backup/export`  按绝对路径写 `.a2ab`（网关自己落盘）
-+ *   · `POST /api/backup/upload`  multipart 上传 `.a2ab` 后恢复
-+ *   · `GET  /api/backup/progress` 恢复进度（电脑端弹窗每 500ms 拉一次）
++ *   · `POST /api/backup/import`  按绝对路径读 `.a2ab` 后整体恢复
++ *   · `GET  /api/backup/progress` 恢复进度（电脑端弹窗也每 500ms 拉一次）
 + *
-+ * 两个方向走不同通道，原因是 iOS 的约束：
-+ *   · 导出：WKWebView 存不了 Blob 到「文件」App，所以把 Documents 路径交给
-+ *     网关，让它直接写文件 —— 与电脑端「选路径导出」是同一语义。
-+ *   · 导入：用户在「文件」里挑一个文件，`<input type=file>` 拿到的字节
-+ *     走 multipart 上传，不需要把整个文件读成 base64。
++ * ── 为什么两个方向都走「路径」而不是传字节 ──────────────────
++ * 电脑端本来就是「选路径」。iOS 上 WKWebView 没有目录选择器，但网关与
++ * App 同进程、不受沙盒限制，能直接读写 Documents —— 于是：
++ *
++ *   · 导出：原生插件给出 `Documents/Agent2API` 的真实路径，前端把它当
++ *     filePath 交给网关，用户去「文件 → 我的 iPad → Agent2API」取。
++ *   · 导入：用户先把电脑端的 .a2ab 拷进同一个目录（「文件」App 里能看到），
++ *     前端列出目录里的备份让用户挑，再把路径交给网关。
++ *
++ * 网页那两条 `download` / `upload` 接口这里**故意不用**：
++ * `upload` 在 iOS 上会把整个网关卡死（实测 200 字节的包也能让所有 HTTP
++ * 请求一起挂住，只能重启 App），而 `import` 收路径走得好好的。
 + */
++
++type BackupFile = {
++  name: string
++  path: string
++  size: number
++  modified: number
++}
 +
 +type GatewaySettingsPlugin = {
 +  /** 备份落盘目录（`Documents/Agent2API`），由原生侧创建 */
 +  getDocumentsPath(): Promise<{ path: string }>
++  /** 列出目录里可恢复的备份（`.a2ab` / `.sql`），按修改时间倒序 */
++  listBackups(): Promise<{ files: BackupFile[]; directory: string }>
 +}
 +
 +const GatewaySettings = registerPlugin<GatewaySettingsPlugin>('GatewaySettings')
 +
 +/** 加密备份的扩展名，与网关 `backup::BACKUP_EXTENSION` 一致 */
 +export const BACKUP_EXTENSION = 'a2ab'
-+
-+/** 旧版整库导出（.sql），网关的导入仍兼容 */
-+export const LEGACY_EXTENSION = 'sql'
 +
 +/** 导出选项（对应网关 `ExportOptions`） */
 +export type BackupExportOptions = {
@@ -86,10 +99,17 @@ index 0000000..d00418e
 +/** 导出结果（对应 `backup::archive` 写完后返回的 JSON） */
 +export type BackupExportResult = {
 +  bytes?: number
-+  tables?: number
++  tables?: number | unknown[]
 +  encrypted?: boolean
 +  includedKeys?: string[]
 +  format?: string
++}
++
++/** 恢复结果里前端会用到的那几个字段 */
++export type BackupImportResult = {
++  encrypted?: boolean
++  safetyBackup?: string
++  tables?: unknown[]
 +}
 +
 +/** 恢复进度（对应 `GET /api/backup/progress`） */
@@ -104,6 +124,8 @@ index 0000000..d00418e
 +  startedAt?: number
 +  finishedAt?: number | null
 +}
++
++export type { BackupFile }
 +
 +/**
 + * 备份文件名：`agent2api-backup-20261212-160000.a2ab`。
@@ -120,7 +142,7 @@ index 0000000..d00418e
 + * 导出目录（原生侧保证存在）。
 + *
 + * 非原生环境（浏览器里跑 dev）返回 null —— 那种情况没有沙盒路径，
-+ * 界面会退回「浏览器下载」的提示，而不是报错。
++ * 界面会给出提示，而不是抛错。
 + */
 +export async function backupDirectory(): Promise<string | null> {
 +  if (!Capacitor.isPluginAvailable('GatewaySettings')) return null
@@ -129,6 +151,17 @@ index 0000000..d00418e
 +    return path || null
 +  } catch {
 +    return null
++  }
++}
++
++/** 列出可恢复的备份文件 */
++export async function listBackupFiles(): Promise<BackupFile[]> {
++  if (!Capacitor.isPluginAvailable('GatewaySettings')) return []
++  try {
++    const { files } = await GatewaySettings.listBackups()
++    return Array.isArray(files) ? files : []
++  } catch {
++    return []
 +  }
 +}
 +
@@ -152,54 +185,15 @@ index 0000000..d00418e
 +  })
 +}
 +
-+/**
-+ * 上传一个备份文件并恢复。
-+ *
-+ * 字段名与网关 `write_multipart` 对齐：`password` + `backup`。
-+ * 密码必须排在文件前面 —— 网关按到达顺序读，先给密码能少一次「文件已落盘
-+ * 才发现密码不合法」的无效写入。
-+ */
-+export async function uploadBackupFile(
-+  file: File,
++/** 按路径导入并恢复整库。请求在恢复结束时才返回。 */
++export function importBackupFromPath(
++  filePath: string,
 +  password: string,
-+  signal?: AbortSignal,
-+): Promise<unknown> {
-+  const form = new FormData()
-+  form.append('password', password)
-+  form.append('backup', file, file.name || `backup.${BACKUP_EXTENSION}`)
-+
-+  let response: Response
-+  try {
-+    response = await fetch(url('/api/backup/upload'), {
-+      method: 'POST',
-+      headers: authHeaders(),
-+      body: form,
-+      signal,
-+    })
-+  } catch (error) {
-+    if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
-+      throw error
-+    }
-+    throw new ApiError(
-+      `无法连接网关：${error instanceof Error ? error.message : String(error)}`,
-+      0,
-+    )
-+  }
-+
-+  const text = await response.text()
-+  let payload: unknown = null
-+  try {
-+    payload = text ? JSON.parse(text) : null
-+  } catch {
-+    throw new ApiError(text.trim() || `网关返回了空响应（HTTP ${response.status}）`, response.status)
-+  }
-+  if (!response.ok) {
-+    const message =
-+      (payload as { error?: { message?: string } } | null)?.error?.message ||
-+      `恢复失败（HTTP ${response.status}）`
-+    throw new ApiError(message, response.status)
-+  }
-+  return payload
++): Promise<BackupImportResult> {
++  return apiCall<BackupImportResult>('/api/backup/import', {
++    method: 'POST',
++    body: { filePath, password },
++  })
 +}
 +
 +/** 恢复进度快照 */
@@ -208,29 +202,42 @@ index 0000000..d00418e
 +}
 +
 +/**
-+ * 轮询恢复进度，直到 done / failed。
++ * 在恢复期间轮询进度，用来驱动进度条。
 + *
-+ * 500ms 一次、最多 10 分钟，与电脑端弹窗的节奏一致：恢复要重写整个库，
-+ * 慢一点很正常，但卡死不能无限等。
++ * 与电脑端弹窗节奏一致（500ms）。调用方在恢复请求返回后 `stop()` 即可，
++ * 不需要等这个循环自己结束 —— 恢复接口本身就是同步返回结果。
 + */
-+export async function waitForRestore(
-+  onProgress?: (progress: RestoreProgress) => void,
-+  options: { intervalMs?: number; timeoutMs?: number } = {},
-+): Promise<RestoreProgress> {
-+  const interval = options.intervalMs ?? 500
-+  const deadline = Date.now() + (options.timeoutMs ?? 10 * 60 * 1000)
-+  for (;;) {
-+    const progress = await fetchRestoreProgress()
-+    onProgress?.(progress)
-+    if (progress.failed) {
-+      throw new ApiError(progress.error || '恢复失败', 500)
++export function watchRestoreProgress(
++  onProgress: (progress: RestoreProgress) => void,
++  intervalMs = 500,
++): { stop: () => void } {
++  let stopped = false
++  const tick = async () => {
++    if (stopped) return
++    try {
++      const progress = await fetchRestoreProgress()
++      if (stopped) return
++      onProgress(progress)
++      if (progress.done || progress.failed) return
++    } catch {
++      // 恢复期间网关卡住是已知情况，轮询失败不打断主流程
 +    }
-+    if (progress.done) return progress
-+    if (Date.now() > deadline) {
-+      throw new ApiError('恢复耗时过长，请稍后回来看结果', 0)
-+    }
-+    await new Promise(resolve => setTimeout(resolve, interval))
++    if (stopped) return
++    setTimeout(tick, intervalMs)
 +  }
++  void tick()
++  return {
++    stop: () => {
++      stopped = true
++    },
++  }
++}
++
++/** 把 ApiError 之外的异常也归一成可读文案 */
++export function backupErrorText(error: unknown, fallback: string): string {
++  if (error instanceof ApiError) return error.message
++  if (error instanceof Error) return error.message
++  return fallback
 +}
 diff --git a/desktop-tauri/mobile/src/core/api-extras.ts b/desktop-tauri/mobile/src/core/api-extras.ts
 index ee13722..d53e2e0 100644
@@ -948,7 +955,7 @@ index 32b73d3..87add92 100644
    )
  }
 diff --git a/desktop-tauri/mobile/src/ui/flclash.css b/desktop-tauri/mobile/src/ui/flclash.css
-index 3906404..aa82190 100644
+index 3906404..10bb43a 100644
 --- a/desktop-tauri/mobile/src/ui/flclash.css
 +++ b/desktop-tauri/mobile/src/ui/flclash.css
 @@ -34,7 +34,37 @@
@@ -999,7 +1006,7 @@ index 3906404..aa82190 100644
    --fc-divider: rgba(241, 243, 247, 0.10);
  
    --fc-primary: #60a5fa;
-@@ -613,3 +646,239 @@ textarea {
+@@ -613,3 +646,244 @@ textarea {
    color: var(--fc-on-primary);
    font-weight: 700;
  }
@@ -1044,7 +1051,7 @@ index 3906404..aa82190 100644
 +    top: 0;
 +    bottom: 0;
 +    width: calc(var(--fc-rail-w) + env(safe-area-inset-left, 0px));
-+    padding: calc(10px + var(--fc-safe-top, 0px)) 4px 10px calc(4px + env(safe-area-inset-left, 0px));
++    padding: calc(10px + var(--fc-safe-top, 0px)) 4px calc(max(var(--fc-safe-bottom, 0px), 10px) + 8px) calc(4px + env(safe-area-inset-left, 0px));
 +    justify-content: flex-start;
 +    align-items: flex-start;
 +  }
@@ -1053,7 +1060,9 @@ index 3906404..aa82190 100644
 +    width: 100%;
 +    max-width: none;
 +    height: auto;
-+    max-height: calc(100dvh - 20px);
++    /* 用 100% 而不是 100dvh：台前调度的窗口高度和整屏不一致，
++       dvh 会让侧栏比窗口还高，最后几项贴着底边被切掉。 */
++    max-height: 100%;
 +    overflow-y: auto;
 +    scrollbar-width: none;
 +    display: flex;
@@ -1071,7 +1080,10 @@ index 3906404..aa82190 100644
 +    left: 2px;
 +    width: calc(100% - 4px);
 +    height: calc((100% - 8px) / var(--fc-dock-cols, 5));
-+    transform: translateY(var(--fc-dock-active-idx, 0) * 100%) !important;
++    /* 必须包在 calc() 里：CSS 不允许直接写 var() * 100%，
++       少了它整条声明会被判非法丢弃，inline 的 translateX 就继续生效，
++       高亮会永远停在第一项（总览）。 */
++    transform: translateY(calc(var(--fc-dock-active-idx, 0) * 100%)) !important;
 +  }
 +
 +  .fc-dock-item {
@@ -2696,7 +2708,7 @@ index 0000000..23b777e
 +  )
 +}
 diff --git a/desktop-tauri/mobile/src/views/SettingsView.tsx b/desktop-tauri/mobile/src/views/SettingsView.tsx
-index 72709ce..2a9fa5a 100644
+index 72709ce..2b6e400 100644
 --- a/desktop-tauri/mobile/src/views/SettingsView.tsx
 +++ b/desktop-tauri/mobile/src/views/SettingsView.tsx
 @@ -21,6 +21,7 @@ import {
@@ -2707,23 +2719,26 @@ index 72709ce..2a9fa5a 100644
    CommonCard,
    CommonScaffold,
    CommonSwitch,
-@@ -34,6 +35,15 @@ import {
+@@ -34,6 +35,18 @@ import {
  } from '../ui/components'
  import { GlyphIcon } from '../ui/icons'
  import { PickerSheet, PickerTrigger, type PickerOption } from '../ui/pickers'
 +import {
 +  backupDirectory,
++  backupErrorText,
 +  backupFileName,
 +  exportBackupToPath,
++  importBackupFromPath,
 +  joinPath,
-+  uploadBackupFile,
-+  waitForRestore,
++  listBackupFiles,
++  watchRestoreProgress,
++  type BackupFile,
 +  type RestoreProgress,
 +} from '../core/api-backup'
  
  const THEME_OPTIONS: ReadonlyArray<{ id: ThemeMode; label: string }> = [
    { id: 'system', label: '跟随系统' },
-@@ -68,8 +78,21 @@ export function SettingsView() {
+@@ -68,8 +81,23 @@ export function SettingsView() {
    const [storage, setStorage] = useState<StorageSummary | null>(null)
    const [compacting, setCompacting] = useState(false)
    const [probing, setProbing] = useState(false)
@@ -2739,13 +2754,15 @@ index 72709ce..2a9fa5a 100644
 +  const [backupIncludeLogs, setBackupIncludeLogs] = useState(true)
 +  const [backupBusy, setBackupBusy] = useState<'' | 'export' | 'restore'>('')
 +  const [backupError, setBackupError] = useState('')
-+  const [backupFile, setBackupFile] = useState<File | null>(null)
++  const [backupPicked, setBackupPicked] = useState<BackupFile | null>(null)
++  const [backupFiles, setBackupFiles] = useState<BackupFile[]>([])
++  const [backupListBusy, setBackupListBusy] = useState(false)
 +  const [restoreProgress, setRestoreProgress] = useState<RestoreProgress | null>(null)
 +
    const [updatePhase, setUpdatePhase] = useState<
      'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'downloaded'
    >('idle')
-@@ -85,6 +108,26 @@ export function SettingsView() {
+@@ -85,6 +113,26 @@ export function SettingsView() {
      })
    }, [])
  
@@ -2772,20 +2789,31 @@ index 72709ce..2a9fa5a 100644
    useEffect(() => {
      if (!mobileUpdate) {
        setUpdateInfo(null)
-@@ -220,6 +263,89 @@ export function SettingsView() {
+@@ -220,6 +268,106 @@ export function SettingsView() {
      }
    }
  
 +  /* ─── 整库备份 / 恢复 ───────────────────────────────────
 +   * 电脑端是「选路径 + 密码」，iOS 上换成「写进 Documents + 密码」：
 +   * 语义一致，用户拿文件的地方换成「文件」App。 */
++  const refreshBackupFiles = async () => {
++    setBackupListBusy(true)
++    try {
++      setBackupFiles(await listBackupFiles())
++    } finally {
++      setBackupListBusy(false)
++    }
++  }
++
 +  const openBackupSheet = (kind: 'export' | 'restore') => {
 +    setBackupPassword('')
 +    setBackupRepeat('')
 +    setBackupError('')
-+    setBackupFile(null)
++    setBackupPicked(null)
 +    setRestoreProgress(null)
 +    setBackupSheet(kind)
++    // 恢复要选文件：打开时就把目录列出来，省一次手动刷新
++    if (kind === 'restore') void refreshBackupFiles()
 +  }
 +
 +  const closeBackupSheet = () => {
@@ -2794,7 +2822,7 @@ index 72709ce..2a9fa5a 100644
 +    setBackupPassword('')
 +    setBackupRepeat('')
 +    setBackupError('')
-+    setBackupFile(null)
++    setBackupPicked(null)
 +    setRestoreProgress(null)
 +  }
 +
@@ -2831,7 +2859,7 @@ index 72709ce..2a9fa5a 100644
 +      setBackupPassword('')
 +      setBackupRepeat('')
 +    } catch (err) {
-+      setBackupError(err instanceof Error ? err.message : '备份失败')
++      setBackupError(backupErrorText(err, '备份失败'))
 +    } finally {
 +      setBackupBusy('')
 +    }
@@ -2839,21 +2867,27 @@ index 72709ce..2a9fa5a 100644
 +
 +  const handleRestoreBackup = async () => {
 +    if (backupBusy) return
-+    if (!backupFile) {
-+      setBackupError('请先选择备份文件（.a2ab，旧版 .sql 也支持）')
++    if (!backupPicked) {
++      setBackupError('请先在上面的列表里选一个备份文件')
 +      return
 +    }
 +    setBackupBusy('restore')
 +    setBackupError('')
++    // 恢复接口在整库替换完才返回，进度条靠轮询驱动
++    const watcher = watchRestoreProgress(setRestoreProgress)
 +    try {
-+      await uploadBackupFile(backupFile, backupPassword)
-+      const final = await waitForRestore(setRestoreProgress)
-+      if (final.failed) throw new Error(final.error || '恢复失败')
-+      store.toast('整库恢复完成，即将重新加载', 'success')
++      const result = await importBackupFromPath(backupPicked.path, backupPassword)
++      watcher.stop()
++      const tables = Array.isArray(result?.tables) ? result.tables.length : 0
++      store.toast(
++        `整库恢复完成${tables ? `（${tables} 张表）` : ''}，即将重新加载`,
++        'success',
++      )
 +      // 恢复后库里的会话令牌会被清空（access.rs 的既有行为），必须重新加载
 +      setTimeout(() => window.location.reload(), 800)
 +    } catch (err) {
-+      setBackupError(err instanceof Error ? err.message : '恢复失败')
++      watcher.stop()
++      setBackupError(backupErrorText(err, '恢复失败'))
 +    } finally {
 +      setBackupBusy('')
 +    }
@@ -2862,7 +2896,7 @@ index 72709ce..2a9fa5a 100644
    const handleLogout = async () => {
      await logout()
      store.clearCredentials()
-@@ -233,6 +359,42 @@ export function SettingsView() {
+@@ -233,6 +381,42 @@ export function SettingsView() {
    ]
    const currentLocaleLabel = localeList.find(o => o.value === currentLocale)?.label || t('跟随系统')
    const chineseActive = isChineseUnits()
@@ -2905,7 +2939,7 @@ index 72709ce..2a9fa5a 100644
    const navSummary = navTabs.map(id => t(getTabMeta(id).label)).join(' · ')
  
    return (
-@@ -303,6 +465,43 @@ export function SettingsView() {
+@@ -303,6 +487,43 @@ export function SettingsView() {
          />
        </ListGroup>
  
@@ -2949,7 +2983,7 @@ index 72709ce..2a9fa5a 100644
        <SectionHeader title='监控与转发' />
        <ListGroup>
          <ListItem
-@@ -588,6 +787,20 @@ export function SettingsView() {
+@@ -588,6 +809,20 @@ export function SettingsView() {
              </button>
            }
          />
@@ -2970,7 +3004,7 @@ index 72709ce..2a9fa5a 100644
          <ListItem
            icon='shield'
            title='修改管理员密码'
-@@ -609,6 +822,185 @@ export function SettingsView() {
+@@ -609,6 +844,215 @@ export function SettingsView() {
            onClick={() => void handleLogout()}
          />
        </ListGroup>
@@ -3008,22 +3042,52 @@ index 72709ce..2a9fa5a 100644
 +        <CommonCard>
 +          {backupSheet === 'restore' ? (
 +            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-+              <span style={{ fontSize: 13, fontWeight: 600 }}>备份文件</span>
-+              <input
-+                className='fc-input'
-+                type='file'
-+                accept='.a2ab,.sql,application/octet-stream'
-+                disabled={Boolean(backupBusy)}
-+                onChange={event => {
-+                  setBackupFile(event.target.files?.[0] ?? null)
-+                  setBackupError('')
-+                }}
-+              />
-+              <span style={{ fontSize: 12, color: 'var(--fc-text-secondary)' }}>
-+                {backupFile
-+                  ? `已选择 ${backupFile.name}（${formatBytes(backupFile.size)}）`
-+                  : '从「文件」里选电脑端导出的 .a2ab 加密包'}
-+              </span>
++              <div
++                style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}
++              >
++                <span style={{ fontSize: 13, fontWeight: 600 }}>备份文件</span>
++                <button
++                  type='button'
++                  className='fc-btn is-tonal is-sm is-pill'
++                  disabled={backupListBusy || Boolean(backupBusy)}
++                  onClick={() => void refreshBackupFiles()}
++                >
++                  {backupListBusy ? '刷新中…' : '刷新'}
++                </button>
++              </div>
++              {backupFiles.length === 0 ? (
++                <div
++                  className='fc-inner-block'
++                  style={{
++                    fontSize: 12,
++                    color: 'var(--fc-text-secondary)',
++                    lineHeight: 1.6,
++                  }}
++                >
++                  目录里还没有备份文件。先把电脑端导出的 .a2ab 放进「文件 → 我的 iPad →
++                  Agent2API」，再点「刷新」。
++                </div>
++              ) : (
++                <ListGroup>
++                  {backupFiles.map(file => (
++                    <ListItem
++                      key={file.path}
++                      icon='database'
++                      title={file.name}
++                      subtitle={`${formatBytes(file.size)} · ${new Date(file.modified).toLocaleString()}`}
++                      trailing={
++                        backupPicked?.path === file.path ? (
++                          <TonalChip tone='primary'>已选</TonalChip>
++                        ) : null
++                      }
++                      onClick={() => {
++                        setBackupPicked(file)
++                        setBackupError('')
++                      }}
++                    />
++                  ))}
++                </ListGroup>
++              )}
 +            </div>
 +          ) : null}
 +
