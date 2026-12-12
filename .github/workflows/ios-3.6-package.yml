@@ -12,6 +12,13 @@ on:
   workflow_dispatch:
 
 env:
+  # iOS 部署目标：必须与 Xcode 工程里的 IPHONEOS_DEPLOYMENT_TARGET 一致。
+  # Rust 的 aarch64-apple-ios target 默认是 10.0，而 ___chkstk_darwin（arm64
+  # 的大栈帧探测辅助函数）要 iOS 14 才有 —— 默认值下 bin 目标链接会报
+  #   Undefined symbols: "___chkstk_darwin"
+  # staticlib 不解析符号所以没事（那条引用留给 Xcode 的 iOS SDK 处理），
+  # 但独立可执行文件必须完整链接，绕不过去。
+  IPHONEOS_DEPLOYMENT_TARGET: "15.0"
   CARGO_TERM_COLOR: always
   GATEWAY_SHA: 52451d369aee3215411a30abfad22304395cf0e1
 
@@ -84,7 +91,10 @@ jobs:
           # 网关的 headless 入口（src/bin/agent2api-server.rs）：不依赖 Tauri、
           # 不依赖图形，正是 launchd / 游离进程需要的形态。
           # 数据目录、监听地址、端口全走环境变量，由 plist 或 Swift 侧给。
-          cargo build --release --target aarch64-apple-ios --bin agent2api-server
+          # 链接参数再显式指定一次：cargo 传给 ld 的 -platform_version 来自
+          # target spec，不认 IPHONEOS_DEPLOYMENT_TARGET，所以两者都要给。
+          RUSTFLAGS="-Clink-arg=-mios-version-min=15.0" \
+            cargo build --release --target aarch64-apple-ios --bin agent2api-server
           BIN=target/aarch64-apple-ios/release/agent2api-server
           test -f "$BIN" || { echo "::error::没编出 agent2api-server"; exit 1; }
           file "$BIN"
