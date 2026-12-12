@@ -90,18 +90,34 @@ jobs:
         run: |
           # 网关的 headless 入口（src/bin/agent2api-server.rs）：不依赖 Tauri、
           # 不依赖图形，正是 launchd / 游离进程需要的形态。
-          # 数据目录、监听地址、端口全走环境变量，由 plist 或 Swift 侧给。
-          # 链接参数再显式指定一次：cargo 传给 ld 的 -platform_version 来自
-          # target spec，不认 IPHONEOS_DEPLOYMENT_TARGET，所以两者都要给。
-          RUSTFLAGS="-Clink-arg=-mios-version-min=15.0" \
-            cargo build --release --target aarch64-apple-ios --bin agent2api-server
-          BIN=target/aarch64-apple-ios/release/agent2api-server
-          test -f "$BIN" || { echo "::error::没编出 agent2api-server"; exit 1; }
+          #
+          # 用 `cargo rustc -- -Clink-arg=...` 而不是 RUSTFLAGS：RUSTFLAGS 会进
+          # 所有 crate 的编译指纹，等于把 wasmtime / ring / quickjs 全部重编一遍
+          # （实测多花 14 分钟）。cargo rustc 的附加参数只作用于最终 crate 的
+          # 链接阶段，依赖复用上面那步的缓存。
+          #
+          # -mios-version-min=15.0 必须显式给：cargo 传给 ld 的 -platform_version
+          # 来自 target spec（默认 10.0），不认 IPHONEOS_DEPLOYMENT_TARGET。
+          # 默认值下链接会报 Undefined symbols: "___chkstk_darwin"（该符号 iOS 14
+          # 才有）。staticlib 不解析符号所以一直没暴露，独立可执行文件绕不过去。
+          cargo rustc --release --target aarch64-apple-ios --bin agent2api-server \
+            -- -Clink-arg=-mios-version-min=15.0
+
+          # target-dir 由仓库根 .cargo/config.toml 定死为 <repo>/target，
+          # 所以产物在 gateway-3.6/target 下，不是当前目录的 target。
+          BIN="$GITHUB_WORKSPACE/gateway-3.6/target/aarch64-apple-ios/release/agent2api-server"
+          if [ ! -f "$BIN" ]; then
+            echo "::error::没编出 agent2api-server（找的是 $BIN）"
+            echo "--- 实际产物 ---"
+            find "$GITHUB_WORKSPACE/gateway-3.6/target" -name 'agent2api-server*' -type f 2>/dev/null | head
+            exit 1
+          fi
           file "$BIN"
           echo "大小: $(du -h "$BIN" | cut -f1)"
+          # 校验真的是 iOS 可执行文件且部署目标正确
+          otool -l "$BIN" | grep -A4 LC_BUILD_VERSION | head -6
           # 交给后面的打包步骤（package.sh 读 DAEMON_BIN）
           cp "$BIN" "$GITHUB_WORKSPACE/agent2api-gateway"
-
 
       - name: 安装 Node 依赖
         working-directory: ${{ github.workspace }}/gateway-3.6/desktop-tauri
