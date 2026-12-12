@@ -67,6 +67,52 @@ def walk(app_dir: str) -> list[tuple[str, str]]:
     return entries
 
 
+def walk_extra(extra_dir: str) -> list[tuple[str, str]]:
+    """把 extra/payload/ 下的文件按原相对路径铺进 data.tar。
+
+    约定（与 package.sh / CI 一致）：
+      extra/payload/usr/bin/agent2api-gateway  ->  ./usr/bin/agent2api-gateway
+      extra/payload/Library/LaunchDaemons/x.plist -> ./Library/LaunchDaemons/x.plist
+
+    权限沿用磁盘上的真实权限 —— daemon 二进制必须是 0755，否则装了也起不来。
+    """
+    if not extra_dir:
+        return []
+    root = os.path.join(extra_dir, "payload")
+    if not os.path.isdir(root):
+        return []
+    entries: list[tuple[str, str]] = []
+    for current, dirs, files in os.walk(root):
+        dirs.sort()
+        files.sort()
+        rel = os.path.relpath(current, root)
+        for name in dirs:
+            disk = os.path.join(current, name)
+            arc = f"./{name}" if rel == "." else f"./{rel}/{name}"
+            entries.append((disk, arc))
+        for name in files:
+            disk = os.path.join(current, name)
+            arc = f"./{name}" if rel == "." else f"./{rel}/{name}"
+            entries.append((disk, arc))
+    return entries
+
+
+def maintainer_scripts(extra_dir: str) -> list[tuple[str, str]]:
+    """收集 extra/ 下的维护者脚本（postinst 等）。
+
+    只认这四个标准名字，其余文件一律忽略 —— 避免把无关文件带进 control.tar
+    让 dpkg 困惑。
+    """
+    if not extra_dir:
+        return []
+    found: list[tuple[str, str]] = []
+    for name in ("preinst", "postinst", "prerm", "postrm"):
+        path = os.path.join(extra_dir, name)
+        if os.path.isfile(path):
+            found.append((path, f"./{name}"))
+    return found
+
+
 def main() -> int:
     if len(sys.argv) < 4:
         print(__doc__, file=sys.stderr)
@@ -74,6 +120,10 @@ def main() -> int:
     app_dir, out_path, version = sys.argv[1], sys.argv[2], sys.argv[3]
     identifier = sys.argv[4] if len(sys.argv) > 4 else "com.agent2api.mobile"
     arch = sys.argv[5] if len(sys.argv) > 5 else "iphoneos-arm64"
+    # 可选：额外载荷目录（daemon 二进制、LaunchDaemon plist 等）。
+    # 约定：extra/payload/<相对路径> 原样铺进 data.tar；extra/postinst 等
+    # 作为维护者脚本进 control.tar。
+    extra_dir = sys.argv[6] if len(sys.argv) > 6 else ""
 
     if not os.path.isdir(app_dir):
         print(f"找不到 {app_dir}", file=sys.stderr)
@@ -109,9 +159,28 @@ def main() -> int:
         info.uid = info.gid = 0
         info.uname = info.gname = "root"
         tar.addfile(info, io.BytesIO(data))
+        # ── 维护者脚本 ────────────────────────────────────────
+        # dpkg 要求它们可执行（0755），且名字必须是 preinst/postinst/prerm/postrm。
+        # 当前只带 postinst（装 LaunchDaemon）；没有 prerm —— 卸载时不去碰
+        # 磁盘上的 launchctl，符合「prerm 不调用磁盘工具」的铁律。
+        for disk_path, arc_path in maintainer_scripts(extra_dir):
+            script = tar.gettarinfo(disk_path, arcname=arc_path)
+            script.mtime = 0
+            script.uid = 0
+            script.gid = 0
+            script.uname = "root"
+            script.gname = "root"
+            script.mode = 0o755
+            with open(disk_path, "rb") as handle:
+                tar.addfile(script, handle)
     control_tar = buffer.getvalue()
 
-    data_tar = tar_bytes(BUNDLE_NAME, walk(app_dir))
+    entries = walk(app_dir)
+    extra_entries = walk_extra(extra_dir)
+    if extra_entries:
+        entries = entries + extra_entries
+        print(f"[deb] 额外载荷 {len(extra_entries)} 项（daemon / LaunchDaemon）")
+    data_tar = tar_bytes(BUNDLE_NAME, entries)
 
     payload = (
         b"!<arch>\n"

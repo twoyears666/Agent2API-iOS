@@ -78,6 +78,21 @@ jobs:
           echo "静态库 pack= 出现次数: $(strings -a "$LIB" | grep -c 'pack=')"
           strings -a "$LIB" | grep -q 'wasm=' || { echo "::error::编出来的是旧版宿主（没有 wasm= 签名）"; exit 1; }
 
+      - name: 编守护进程二进制
+        working-directory: ${{ github.workspace }}/gateway-3.6/desktop-tauri/src-tauri/server
+        run: |
+          # 网关的 headless 入口（src/bin/agent2api-server.rs）：不依赖 Tauri、
+          # 不依赖图形，正是 launchd / 游离进程需要的形态。
+          # 数据目录、监听地址、端口全走环境变量，由 plist 或 Swift 侧给。
+          cargo build --release --target aarch64-apple-ios --bin agent2api-server
+          BIN=target/aarch64-apple-ios/release/agent2api-server
+          test -f "$BIN" || { echo "::error::没编出 agent2api-server"; exit 1; }
+          file "$BIN"
+          echo "大小: $(du -h "$BIN" | cut -f1)"
+          # 交给后面的打包步骤（package.sh 读 DAEMON_BIN）
+          cp "$BIN" "$GITHUB_WORKSPACE/agent2api-gateway"
+
+
       - name: 安装 Node 依赖
         working-directory: ${{ github.workspace }}/gateway-3.6/desktop-tauri
         run: |
@@ -101,6 +116,7 @@ jobs:
           cp repo/app/App-Bridging-Header.h "$APP/"
           cp repo/app/GatewaySettingsPlugin.swift "$APP/"
           cp repo/app/BackgroundKeeper.swift "$APP/"
+          cp repo/app/GatewayDaemon.swift "$APP/"
           # 3.6 的控制器同样是**代码**建的，不是 Storyboard
           SD="$APP/SceneDelegate.swift"
           sed -i '' 's/rootViewController = AppBridgeViewController()/rootViewController = GatewayViewController()/' "$SD"
@@ -145,7 +161,15 @@ jobs:
           LIB="$PWD/repo/target/aarch64-apple-ios/release/libagent2api_ios_host.a"
           echo "静态库 ios-host 出现次数: $(strings -a "$LIB" | grep -c 'ios-host')"
           echo "静态库符号 agent2api_ios_start: $(nm -g "$LIB" 2>/dev/null | grep -c agent2api_ios_start)"
-          LIB_PATH="$LIB" repo/scripts/package.sh \
+          # DAEMON_BIN：前面步骤编出来的守护进程二进制。给了它，tipa 里会多一个
+          # agent2api-gateway（App 可 spawn 成游离进程），deb 里多一份 /usr/bin
+          # 的副本 + LaunchDaemon plist + postinst。
+          DAEMON_BIN="$GITHUB_WORKSPACE/agent2api-gateway"
+          if [ ! -f "$DAEMON_BIN" ]; then
+            echo "::error::守护进程二进制不存在，拒绝出包（否则会静默退回只有进程内的形态）"
+            exit 1
+          fi
+          LIB_PATH="$LIB" DAEMON_BIN="$DAEMON_BIN" repo/scripts/package.sh \
             "gateway-3.6/desktop-tauri/mobile/ios/App/build/Build/Products/Release-iphoneos/App.app" \
             "$VERSION" "$PWD/dist"
 

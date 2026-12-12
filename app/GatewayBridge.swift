@@ -527,6 +527,47 @@ public final class GatewayBridge: NSObject {
         Self.fileLog("wasm 后端 \(strategy ?? "默认（cranelift）")")
         Self.fileLog("候选端口 \(Self.candidatePorts().map(String.init).joined(separator: ", "))")
 
+        // ── 先看有没有独立网关在跑 ──────────────────────────────
+        // 两种来源：launchd 托管的 daemon（.deb 装的越狱环境），或上一次
+        // 由 App 自己 spawn 出去的游离进程。命中就直接采用，绝不重复启动 ——
+        // 否则两个实例抢同一个数据库。
+        let daemon = GatewayDaemon.shared
+        if daemon.launchdManaged {
+            Self.fileLog("检测到 launchd 托管的网关（\(GatewayDaemon.sharedHome)）")
+        }
+        for candidate in Self.candidatePorts() where daemon.probeExisting(port: candidate) {
+            port = candidate
+            lastError = nil
+            daemon.adoptedExternal = true
+            Self.fileLog("✅ 采用已在运行的网关 127.0.0.1:\(candidate)（本进程只做界面）")
+            // 外部网关不依赖本进程存活，不需要音频保活，开着只是白耗电
+            BackgroundKeeper.shared.stop()
+            return true
+        }
+
+        // ── 试着拉起独立进程 ────────────────────────────────────
+        // 有 bundle 内二进制就能拉。失败（无越狱 / 无权限）就回退进程内。
+        for candidate in Self.candidatePorts() {
+            if let pid = daemon.spawnDetached(port: candidate) {
+                Self.fileLog("已拉起独立网关进程 pid=\(pid) 端口=\(candidate)，等待就绪…")
+                if daemon.waitUntilReady(port: candidate) {
+                    port = candidate
+                    lastError = nil
+                    daemon.adoptedExternal = true
+                    Self.fileLog("✅ 独立网关就绪 127.0.0.1:\(candidate)")
+                    // 独立进程不受 App 生命周期影响，不需要音频保活
+                    BackgroundKeeper.shared.stop()
+                    return true
+                }
+                Self.fileLog("⚠️ 独立进程起来了但没就绪，改回进程内模式")
+            }
+        }
+        if let error = daemon.lastError {
+            Self.fileLog("独立网关不可用：\(error)")
+        }
+
+        // ── 回退：进程内模式（纯 TrollStore / 无越狱）──────────────
+        // 这时网关与 App 同生共死，靠音频后台模式尽量续命。
         for candidate in Self.candidatePorts() {
             let code = home.path.withCString { homePtr in
                 logPath.withCString { logPtr in
@@ -541,7 +582,7 @@ public final class GatewayBridge: NSObject {
             if code == 0 {
                 port = candidate
                 lastError = nil
-                Self.fileLog("✅ 网关已启动 127.0.0.1:\(candidate)")
+                Self.fileLog("✅ 网关已启动（进程内）127.0.0.1:\(candidate)")
                 // 网关起来了才开后台保活：它靠「正在播放音频」把进程钉在后台，
                 // 没有网关可保活时开着只是白耗电。
                 BackgroundKeeper.shared.start()

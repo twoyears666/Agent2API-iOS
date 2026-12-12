@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!--
+    独立网关守护进程（`agent2api-gateway`）的权限集。
+
+    ── 与 App 主程序的 jit.plist 的差别 ────────────────────────
+    少两条、多零条：
+      · 没有 `get-task-allow` —— daemon 不需要被调试附加；
+      · 没有 `com.apple.private.mobileinstall.upgrade-enabled`
+        —— 它不参与安装升级。
+    其余（关沙盒、platform-application、内存上限）完全一致，因为
+    daemon 要做的正是 App 原来在进程内做的事：跑 wasmtime JIT、
+    加载插件、读写配置目录。
+
+    ── 为什么必须有 platform-application ──────────────────────
+    cranelift 要把 wasm 编译成机器码写进 PROT_EXEC 内存，iOS 的 W^X
+    只放行「被信任的」进程。`platform-application` 是让这份私有
+    entitlement 表合法的前提，缺了它整份表会被判非法、进程起不来。
+    （这条踩过：带 dynamic-codesigning 那版启动即退出、连 .ips 都没有。）
+  -->
+  <key>application-identifier</key>
+  <string>com.agent2api.gateway</string>
+
+  <key>platform-application</key>
+  <true/>
+
+  <!-- JIT 的前提：关沙盒 -->
+  <key>com.apple.private.security.no-sandbox</key>
+  <true/>
+  <key>com.apple.private.security.storage.AppDataContainers</key>
+  <true/>
+  <key>com.apple.private.security.storage.MobileDocuments</key>
+  <true/>
+
+  <!-- 内存：wasm 编译与多插件实例 -->
+  <key>com.apple.developer.kernel.extended-virtual-addressing</key>
+  <true/>
+  <key>com.apple.developer.kernel.increased-memory-limit</key>
+  <true/>
+  <key>com.apple.private.memorystatus</key>
+  <true/>
+
+  <!-- 关沙盒后出网要显式放行这几个服务 -->
+  <key>com.apple.security.exception.mach-lookup.global-name</key>
+  <array>
+    <string>com.apple.nsurlsessiond</string>
+    <string>com.apple.nsurlsessiond.NSURLSessionProxyService</string>
+    <string>com.apple.nsurlstorage-cache</string>
+  </array>
+</dict>
+</plist>

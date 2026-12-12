@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Agent2API 网关守护进程（越狱 / rootless）。
+
+  ── 为什么要独立进程 ────────────────────────────────────────
+  `.tipa` 形态把网关链在 App 进程里，App 一被挂起监听就没了。音频后台
+  模式能挡住「正常退到后台被回收」，但挡不住用户上滑杀掉 App。做成
+  launchd 托管的 daemon 之后，网关与 App 生命周期彻底解耦：App 只是
+  一个连 127.0.0.1 的界面，杀掉重开都不影响服务。
+
+  ── 为什么是 UserName = mobile ──────────────────────────────
+  网关只做本地 HTTP，不需要任何 root 能力。跑 mobile 有两个好处：
+    · 数据目录 /var/mobile/Library/Agent2API 归 mobile，App 与 daemon
+      都能读写，不需要 chown root 的目录给普通用户开洞；
+    · 少一份 root 攻击面。
+  同机已有的第三方 daemon（com.twoyears666.vfl.daemon）也是这么配的。
+
+  ── KeepAlive ──────────────────────────────────────────────
+  true 表示「只要退出就重拉」。网关崩溃时能自愈，这也是把它独立出来的
+  主要目的。ThrottleInterval 防止崩溃循环把 CPU 打满。
+-->
+<dict>
+  <key>Label</key>
+  <string>com.agent2api.gateway</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/var/jb/usr/bin/agent2api-gateway</string>
+  </array>
+
+  <key>UserName</key>
+  <string>mobile</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- 数据目录放在 App 容器之外：容器的 UUID 每次重装都会变，
+         daemon 的 plist 里写不了，写死就等于重装后数据全丢。 -->
+    <key>AGENT2API_PROXY_HOME</key>
+    <string>/var/mobile/Library/Agent2API</string>
+    <!-- 只监听回环：daemon 跑在后台，绝不能对局域网敞开管理面。 -->
+    <key>AGENT2API_HOST</key>
+    <string>127.0.0.1</string>
+    <key>AGENT2API_PROXY_PORT</key>
+    <string>3066</string>
+    <key>AGENT2API_LOG_FILE</key>
+    <string>/var/mobile/Library/Agent2API/gateway-daemon.log</string>
+    <!-- wasm 后端：daemon 由 launchd 起，拿不到 App 的探测结果，直接指定。
+         cranelift 需要可执行内存，靠签名里的 platform-application 放行。 -->
+    <key>AGENT2API_WASM_STRATEGY</key>
+    <string>cranelift</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+
+  <key>StandardOutPath</key>
+  <string>/var/mobile/Library/Agent2API/gateway-daemon.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/mobile/Library/Agent2API/gateway-daemon.log</string>
+
+  <!-- 后台服务：不要因为「用户没在用」被降优先级 -->
+  <key>ProcessType</key>
+  <string>Background</string>
+</dict>
+</plist>

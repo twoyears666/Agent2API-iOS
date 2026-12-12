@@ -45,6 +45,29 @@ if ! strings -a "$APP_DIR/$EXEC_NAME" | grep -q 'ios-host'; then
 fi
 echo "[pkg] ✅ 静态库已链入"
 
+# ── ⓪ 守护进程二进制（可选）───────────────────────────────
+# DAEMON_BIN 指向交叉编译出来的 `agent2api-server`（aarch64-apple-ios）。
+# 放进 bundle 有两个用途：
+#   · .tipa：App 首次启动时把它 spawn 成游离进程，App 被杀也继续服务；
+#   · .deb ：postinst 把它装到 /usr/bin 并交给 launchd 托管。
+# 没提供就跳过 —— 那种包里只有「进程内 + 音频后台」这一种形态。
+DAEMON_ENT="$(cd "$here/../app/entitlements" && pwd)/daemon.plist"
+if [ -n "${DAEMON_BIN:-}" ] && [ -f "${DAEMON_BIN:-}" ]; then
+  if [ ! -f "$DAEMON_ENT" ]; then
+    echo "[pkg] ❌ 找不到 $DAEMON_ENT" >&2
+    exit 1
+  fi
+  cp "$DAEMON_BIN" "$APP_DIR/agent2api-gateway"
+  chmod 755 "$APP_DIR/agent2api-gateway"
+  # daemon 要自己跑 wasm JIT，权限表与主程序同源（去掉 get-task-allow）
+  ldid -S"$DAEMON_ENT" -Icom.agent2api.gateway "$APP_DIR/agent2api-gateway"
+  echo "[pkg] ✅ 守护进程已签名 $(du -h "$APP_DIR/agent2api-gateway" | cut -f1)"
+  DAEMON_READY=1
+else
+  echo "[pkg] ⚠️ 没有 DAEMON_BIN，本次不出守护进程（只有进程内形态）" >&2
+  DAEMON_READY=0
+fi
+
 # ── ① ipa：不签名，用户自己重签 ────────────────────────────
 # 侧载没有 JIT 权限（iOS 的 W^X），宿主探测 mmap RWX 失败后会走 pulley
 # 解释器 —— 这里什么都不用做，权限是签名阶段的事，留给用户。
@@ -77,6 +100,8 @@ ldid -S"$ENT" -I"$BUNDLE_ID" "$EXEC_PATH"
 find "$OUT/tipa/Payload" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 |
   while IFS= read -r -d '' binary; do
     [ "$binary" = "$EXEC_PATH" ] && continue
+    # daemon 已经用 daemon.plist 完整签过，这里再 ldid -S 会把权限冲掉
+    [ "$(basename "$binary")" = "agent2api-gateway" ] && continue
     if file -b "$binary" | grep -q 'Mach-O'; then
       ldid -S "$binary"
     fi
@@ -89,6 +114,7 @@ find "$OUT/tipa/Payload" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so
 # 如果两个都不能启动，问题在别处（二进制/依赖/TrollStore 安装）。
 find "$OUT/tipa/Payload" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 |
   while IFS= read -r -d '' binary; do
+    # 对照包里 daemon 也保持无权限签名，否则「无权限」这个前提就不成立
     if file -b "$binary" | grep -q 'Mach-O'; then
       ldid -S "$binary"
     fi
@@ -99,7 +125,25 @@ echo "[pkg] ✅ tipa $(du -h "$OUT/Agent2API-${VERSION}.tipa" | cut -f1)（最�
 echo "[pkg] ✅ tipa-noent $(du -h "$OUT/Agent2API-${VERSION}-noent.tipa" | cut -f1)（无权限，对照组）"
 
 # ── ③ deb：越狱安装 ────────────────────────────────────────
-python3 "$here/make-deb.py" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID"
+# extra 目录：daemon 装到 /usr/bin、LaunchDaemon plist 装到 /Library/LaunchDaemons，
+# 外加 postinst（负责 chown 数据目录 + launchctl bootstrap）。
+# rootless 下 dpkg 的根是 /var/jb，所以 ./usr/bin/... 实际落在 /var/jb/usr/bin/...
+DEB_EXTRA="$OUT/deb-extra"
+rm -rf "$DEB_EXTRA"
+mkdir -p "$DEB_EXTRA/payload/usr/bin" "$DEB_EXTRA/payload/Library/LaunchDaemons"
+if [ "$DAEMON_READY" = "1" ]; then
+  cp "$APP_DIR/agent2api-gateway" "$DEB_EXTRA/payload/usr/bin/agent2api-gateway"
+  chmod 755 "$DEB_EXTRA/payload/usr/bin/agent2api-gateway"
+  cp "$here/../deb/com.agent2api.gateway.plist" \
+     "$DEB_EXTRA/payload/Library/LaunchDaemons/com.agent2api.gateway.plist"
+  chmod 644 "$DEB_EXTRA/payload/Library/LaunchDaemons/com.agent2api.gateway.plist"
+  cp "$here/../deb/postinst" "$DEB_EXTRA/postinst"
+  chmod 755 "$DEB_EXTRA/postinst"
+  python3 "$here/make-deb.py" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID" iphoneos-arm64 "$DEB_EXTRA"
+else
+  python3 "$here/make-deb.py" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID"
+fi
+rm -rf "$DEB_EXTRA"
 echo "[pkg] ✅ deb  $(du -h "$OUT/Agent2API-${VERSION}.deb" | cut -f1)"
 
 echo "[pkg] 产物："

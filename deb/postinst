@@ -1,0 +1,47 @@
+#!/var/jb/usr/bin/sh
+#
+# Agent2API 网关守护进程的 postinst。
+#
+# ── 铁律（踩过 dpkg 被搞炸的坑，一条都不能破）─────────────────
+#   1. 绝不 set -e / set -u：维护者脚本里任何一步失败都不能让 dpkg 事务中断。
+#      中断会留下「半配置」状态，Sileo / dpkg 就再也打不开了。
+#   2. 绝不对裸 PID 发信号：这里根本不需要杀进程（见下）。
+#   3. 不用 nohup，不用 launchctl disable。
+#   4. 只在文件确实存在时才动它。
+#   5. 最后无条件 exit 0。
+#
+# ── 为什么这里不杀任何进程 ────────────────────────────────────
+# 老版本没有 daemon，所以不存在「旧进程占着端口」的情况。真要重启服务，
+# launchctl bootout 会自己停掉它 —— 不需要、也不应该用 kill。
+#
+# ── 为什么用 bootout + bootstrap ────────────────────────────
+# rootless 下 `launchctl load/unload` 的 legacy 语义不可靠（有的版本会把
+# 任务塞进错 domain）。bootout/bootstrap 是显式指定 domain 的新接口。
+# 任何一步失败都只是「这次没起来」，下次开机 RunAtLoad 还会起来。
+
+PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+export PATH
+
+LABEL=com.agent2api.gateway
+PLIST=/Library/LaunchDaemons/$LABEL.plist
+DATA=/var/mobile/Library/Agent2API
+
+# 数据目录：daemon 以 mobile 身份跑，目录得归 mobile，否则写不进去。
+# 已存在就不动（里面可能有用户数据）。
+if [ ! -d "$DATA" ]; then
+    mkdir -p "$DATA" >/dev/null 2>&1 || true
+fi
+if [ -d "$DATA" ]; then
+    chown mobile:mobile "$DATA" >/dev/null 2>&1 || true
+    chmod 755 "$DATA" >/dev/null 2>&1 || true
+fi
+
+# 只有 plist 真的落盘了才尝试加载
+if [ -f "$PLIST" ]; then
+    launchctl bootout system "$PLIST" >/dev/null 2>&1 || true
+    launchctl bootstrap system "$PLIST" >/dev/null 2>&1 || true
+    launchctl enable "system/$LABEL" >/dev/null 2>&1 || true
+fi
+
+# 铁律：无条件成功退出
+exit 0
