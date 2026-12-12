@@ -258,6 +258,7 @@ public class GatewaySettingsPlugin: CAPPlugin, CAPBridgedPlugin {
         if let path = call.getString("path") {
             try? FileManager.default.removeItem(atPath: path)
         }
-        call.resolve([:])
+        // resolve 的默认参数就是空字典，别写成 [:]（类型推断容易踩坑）
+        call.resolve()
     }
 }

@@ -228,7 +228,13 @@ private extension Array where Element == String {
     func withUnsafeCStringArray<T>(_ body: (UnsafePointer<UnsafeMutablePointer<CChar>?>) -> T) -> T {
         var pointers: [UnsafeMutablePointer<CChar>?] = map { strdup($0) }
         pointers.append(nil)
-        defer { pointers.forEach { free($0) } }
+        // free 收的是 UnsafeMutableRawPointer，这里显式转一次；
+        // 空指针（数组末尾的 nil）跳过。
+        defer {
+            for pointer in pointers {
+                if let pointer { free(UnsafeMutableRawPointer(pointer)) }
+            }
+        }
         return pointers.withUnsafeBufferPointer { body($0.baseAddress!) }
     }
 
