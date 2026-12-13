@@ -57,6 +57,12 @@ if [ -n "${DAEMON_BIN:-}" ] && [ -f "${DAEMON_BIN:-}" ]; then
     echo "[pkg] ❌ 找不到 $DAEMON_ENT" >&2
     exit 1
   fi
+  # 这段在 ② 的 ldid 检查之前执行，所以这里要自己先确认一次，
+  # 否则 set -e 会在一个莫名其妙的「ldid: command not found」上中断。
+  if ! command -v ldid >/dev/null 2>&1; then
+    echo "[pkg] ❌ 没有 ldid（brew install ldid），无法给守护进程签名" >&2
+    exit 1
+  fi
   cp "$DAEMON_BIN" "$APP_DIR/agent2api-gateway"
   chmod 755 "$APP_DIR/agent2api-gateway"
   # daemon 要自己跑 wasm JIT，权限表与主程序同源（去掉 get-task-allow）
@@ -139,9 +145,9 @@ if [ "$DAEMON_READY" = "1" ]; then
   chmod 644 "$DEB_EXTRA/payload/Library/LaunchDaemons/com.agent2api.gateway.plist"
   cp "$here/../deb/postinst" "$DEB_EXTRA/postinst"
   chmod 755 "$DEB_EXTRA/postinst"
-  python3 "$here/make-deb.py" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID" iphoneos-arm64 "$DEB_EXTRA"
+  node "$here/make-deb.js" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID" iphoneos-arm64 "$DEB_EXTRA"
 else
-  python3 "$here/make-deb.py" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID"
+  node "$here/make-deb.js" "$APP_DIR" "$OUT/Agent2API-${VERSION}.deb" "$VERSION" "$BUNDLE_ID"
 fi
 rm -rf "$DEB_EXTRA"
 echo "[pkg] ✅ deb  $(du -h "$OUT/Agent2API-${VERSION}.deb" | cut -f1)"

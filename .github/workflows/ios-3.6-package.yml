@@ -68,7 +68,15 @@ jobs:
           # key 必须包含宿主 crate 的源码与 Cargo.toml：
           # 之前只哈希补丁文件，改了 src/lib.rs（C ABI 从 4 参数变 5 参数）后
           # 缓存仍然命中，编译步骤复用了旧 .a —— 设备上日志显示旧版 pack= 签名。
-          key: pkg36-${{ runner.os }}-${{ hashFiles('repo/patches/gateway-3.6.patch', 'repo/patches/frontend-3.6.patch', 'repo/src/**/*.rs', 'repo/Cargo.toml', 'repo/app/*.swift') }}
+          # 只哈希**影响 Rust 产物**的输入：
+          #   · 网关补丁决定 server crate 的源码；
+          #   · 宿主 crate 自己的源码与 Cargo.toml；
+          #   · rquickjs-sys 的 iOS 绑定（由上面的步骤生成，内容固定）。
+          #
+          # 不要把 app/*.swift 放进 key：Swift 改动完全不影响 .a，但一放进来
+          # 每次改 Swift 都会让 wasmtime / ring / quickjs 全量重编一遍
+          # （实测多花 14 分钟）。
+          key: pkg36-${{ runner.os }}-${{ hashFiles('repo/patches/gateway-3.6.patch', 'repo/src/**/*.rs', 'repo/Cargo.toml') }}
           # 没有 restore-keys！宁可全量重编也不能恢复旧 .a —— 缓存错版本的
           # 静态库比没有缓存糟糕得多（会静默出错误 ABI 的包）。
 
