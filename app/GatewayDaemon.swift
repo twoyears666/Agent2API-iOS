@@ -44,6 +44,27 @@ final class GatewayDaemon {
 
     private init() {}
 
+    /// 这台设备适不适合再起一个独立进程。
+    ///
+    /// ── 为什么需要这道闸 ────────────────────────────────────────
+    /// 独立进程意味着**两个**常驻进程：App（含 WKWebView）和 daemon
+    /// （含 wasmtime）。iOS 的 WebKit 渲染进程还是第三个进程。
+    ///
+    /// 3 GB 机型（iPhone X 可用约 2824 MiB）上，这个组合会把内存推到
+    /// jetsam 边缘：**WebContent 进程被回收时 App 自己还活着**，表现就是
+    /// 「心跳正常、页面一片白」。实测反馈里的白屏正是这种形态。
+    ///
+    /// 所以小内存设备不上独立进程，退回「进程内网关 + 音频后台保活」——
+    /// 只有一个进程，后台常驻依然成立（靠 UIBackgroundModes=audio）。
+    /// 4 GB 及以上再启用 daemon。
+    ///
+    /// 注意：deb 由 launchd 托管的形态不受这里限制 —— 那种情况下 App
+    /// 本来就不起进程内网关，总进程数没有增加。
+    var daemonWorthSpawning: Bool {
+        let physicalMib = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024))
+        return physicalMib >= 4096
+    }
+
     /// bundle 里的守护进程二进制路径。
     ///
     /// 二进制由 package.sh 放在 .app 根目录（与主可执行文件同级），不是

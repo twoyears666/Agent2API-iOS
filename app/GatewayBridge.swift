@@ -106,7 +106,11 @@ public final class GatewayBridge: NSObject {
     private static var crashBuffer = [UInt8](repeating: 0, count: 160)
 
     static func installCrashHandler() {
-        crashFd = open(logURL().path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        // 已经装过就别再 open 一次：每 open 一次就多一个永不关闭的 fd，
+        // 重复初始化会把 fd 慢慢耗光。
+        if crashFd < 0 {
+            crashFd = open(logURL().path, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        }
         guard crashFd >= 0 else { return }
 
         // ── 备用信号栈 ────────────────────────────────────────────
@@ -440,6 +444,11 @@ public final class GatewayBridge: NSObject {
     @discardableResult
     func start() -> Bool {
         if agent2api_ios_running() == 1, port != 0 { return true }
+        // ── 外部网关（独立进程 / launchd）也要认 ──────────────────
+        // `agent2api_ios_running()` 是**进程内**网关的标志。采用外部网关时
+        // 我们从未调用 agent2api_ios_start，它永远是 0 —— 不特判就会把
+        // 「已经在服务」误判成「没起来」，然后反复整轮重新初始化。
+        if externalAlive { return true }
         // ── 为什么另起一条线程 ──────────────────────────────────
         // iOS 主线程的栈只有 1 MB（macOS 是 8 MB）。`ServerState::bootstrap`
         // 那一串调用里，配置快照、serde 反序列化、SQLite 的 C 栈帧叠起来不小，
@@ -461,9 +470,20 @@ public final class GatewayBridge: NSObject {
     @discardableResult
     func ensureRunning() -> Bool {
         if agent2api_ios_running() == 1 { return true }
+        // 外部网关还活着就什么都不用做（见 start() 的说明）
+        if externalAlive { return true }
         Self.fileLog("检测到网关未运行，自动重启")
         port = 0
         return start()
+    }
+
+    /// 当前用的是「外部网关」（独立进程或 launchd 托管）且它还活着。
+    ///
+    /// 判据是**端口真的有应答**，不是记一个布尔值 —— 外部进程可能被系统
+    /// 杀掉，那种情况下要允许回退到进程内模式。
+    var externalAlive: Bool {
+        guard GatewayDaemon.shared.adoptedExternal, port != 0 else { return false }
+        return GatewayDaemon.shared.probeExisting(port: Int(port))
     }
 
     /// 在一条 8 MB 栈的独立线程上跑，等它结束。
@@ -487,7 +507,16 @@ public final class GatewayBridge: NSObject {
     }
 
     /// `start` 的本体（在 8 MB 栈的线程上执行）。
+    /// 是否已经完整跑过一次初始化。
+    ///
+    /// `didBecomeActiveNotification` 在 viewDidLoad 之后紧接着就会触发，
+    /// 而那时外部网关刚被采用、`agent2api_ios_running()` 仍是 0 —— 没有这道
+    /// 闸就会立刻再跑一遍完整初始化（重复 open 日志 fd、重复探测、重复
+    /// 打印一整套「App 启动」）。日志里那种 70 秒内五次「App 启动」就是它。
+    private var initialized = false
+
     private func startNow() -> Bool {
+        if initialized { return true }
 
         let bundle = Bundle.main
         let version = (bundle.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "?"
@@ -540,6 +569,7 @@ public final class GatewayBridge: NSObject {
             lastError = nil
             daemon.adoptedExternal = true
             Self.fileLog("✅ 采用已在运行的网关 127.0.0.1:\(candidate)（本进程只做界面）")
+            initialized = true
             // 外部网关不依赖本进程存活，不需要音频保活，开着只是白耗电
             BackgroundKeeper.shared.stop()
             return true
@@ -547,7 +577,15 @@ public final class GatewayBridge: NSObject {
 
         // ── 试着拉起独立进程 ────────────────────────────────────
         // 有 bundle 内二进制就能拉。失败（无越狱 / 无权限）就回退进程内。
-        for candidate in Self.candidatePorts() {
+        //
+        // 小内存设备（< 4 GB）不拉：多一个常驻进程会把 WebKit 的渲染进程
+        // 推到 jetsam 边缘，页面白屏但 App 还活着 —— 那种形态极难排查。
+        // 这类设备走进程内 + 音频后台保活，后台常驻同样成立。
+        if !daemon.daemonWorthSpawning {
+            let physicalMib = Int(ProcessInfo.processInfo.physicalMemory / (1024 * 1024))
+            Self.fileLog("内存 \(physicalMib) MiB < 4096，不起独立进程（改用进程内 + 音频保活）")
+        }
+        for candidate in Self.candidatePorts() where daemon.daemonWorthSpawning {
             if let pid = daemon.spawnDetached(port: Int(candidate)) {
                 Self.fileLog("已拉起独立网关进程 pid=\(pid) 端口=\(candidate)，等待就绪…")
                 if daemon.waitUntilReady(port: Int(candidate)) {
@@ -555,6 +593,7 @@ public final class GatewayBridge: NSObject {
                     lastError = nil
                     daemon.adoptedExternal = true
                     Self.fileLog("✅ 独立网关就绪 127.0.0.1:\(candidate)")
+                    initialized = true
                     // 独立进程不受 App 生命周期影响，不需要音频保活
                     BackgroundKeeper.shared.stop()
                     return true
@@ -583,6 +622,7 @@ public final class GatewayBridge: NSObject {
                 port = candidate
                 lastError = nil
                 Self.fileLog("✅ 网关已启动（进程内）127.0.0.1:\(candidate)")
+                initialized = true
                 // 网关起来了才开后台保活：它靠「正在播放音频」把进程钉在后台，
                 // 没有网关可保活时开着只是白耗电。
                 BackgroundKeeper.shared.start()

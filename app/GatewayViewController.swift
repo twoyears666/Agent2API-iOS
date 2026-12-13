@@ -64,6 +64,33 @@ final class GatewayViewController: AppBridgeViewController {
         super.viewDidLoad()
 
         injectGatewayAddress()
+
+        // ── 白屏诊断 ────────────────────────────────────────────
+        // 有人反馈过「装好后一片白」。白屏可能是 HTML 根本没加载，也可能是
+        // HTML 加载了但 JS 在首屏就抛错 —— 两者的修法完全不同，而现场只能
+        // 靠日志区分。所以启动 4 秒后探一次文档状态：
+        //   ready=loading + body=0  → 资源没加载进来
+        //   ready=complete + body>0 → 文档正常，问题在 JS / 网关地址
+        // 同时把注入的两个全局也带出来，能确认注入是否生效。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self else { return }
+            guard let webView = self.webView else {
+                GatewayBridge.fileLog("WebView 诊断：webView 为 nil")
+                return
+            }
+            let js = "JSON.stringify({ready:document.readyState,"
+                + "body:(document.body?document.body.innerHTML.length:-1),"
+                + "scripts:document.scripts.length,"
+                + "gateway:(window.__A2A_LOCAL_GATEWAY__||''),"
+                + "err:(window.__A2A_GATEWAY_ERROR__||'')})"
+            webView.evaluateJavaScript(js) { result, error in
+                let text = result.map { "\($0)" } ?? "nil"
+                let reason = error?.localizedDescription ?? "none"
+                GatewayBridge.fileLog(
+                    "WebView 诊断：url=\(webView.url?.absoluteString ?? "nil") \(text) jsError=\(reason)",
+                )
+            }
+        }
     }
 
     /// App 回到前台：网关不在跑就重启，并把新地址重新注入页面。
@@ -71,7 +98,8 @@ final class GatewayViewController: AppBridgeViewController {
     /// 注入要在主线程做（WKWebView 的要求），而 `ensureRunning` 会阻塞
     /// 约 1 秒 —— 放在后台线程等它，完成后回主线程注入，避免卡住前台动画。
     @objc private func handleBecomeActive() {
-        guard agent2api_ios_running() != 1 else { return }
+        // 进程内网关在跑，或外部网关（独立进程 / launchd）还活着 —— 都不用管
+        guard agent2api_ios_running() != 1, !GatewayBridge.shared.externalAlive else { return }
         let before = GatewayBridge.shared.baseURL
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let ok = GatewayBridge.shared.ensureRunning()
